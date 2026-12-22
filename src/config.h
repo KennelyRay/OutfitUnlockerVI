@@ -28,6 +28,10 @@ struct Config {
     bool groupColours = true;
     // [preview] auto_turn: the fitting-room camera turns slowly around the character until the player turns it
     bool autoTurn = false;
+    // [menu] size (80 to 120, percent), side (left, right), opacity (40 to 100, percent: the panels' background)
+    int menuSize = 100;
+    bool menuRight = false;
+    int menuOpacity = 100;
 };
 
 const char* notifyPosName(int pos);  // "top_right", ...
@@ -46,6 +50,9 @@ bool setNotifyPos(int pos);      // writes [notify] position
 bool setNotifyScale(float s);    // writes [notify] scale (clamped to 0.6..1.6)
 bool setGroupColours(bool on);   // writes [browse] group_colours
 bool setAutoTurn(bool on);       // writes [preview] auto_turn
+bool setMenuSize(int percent);   // writes [menu] size (clamped to 80..120, steps of 10)
+bool setMenuRight(bool right);   // writes [menu] side
+bool setMenuOpacity(int percent);  // writes [menu] opacity (clamped to 40..100, steps of 10)
 std::string keyName(int vk);
 std::string menuKeyRefusal(int vk);  // "" when VK can be the menu key, else why not
 // Changes the menu key and writes [menu] key. FALSE (WHY says why) when the key is refused; WHY can also hold a note

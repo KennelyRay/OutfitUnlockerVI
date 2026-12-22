@@ -96,4 +96,10 @@ bool owned(Fit lead, uint32_t key);
 std::string ownershipAge(Fit lead);  // "now", "3 min ago", "not read yet"
 size_t ownedTotal(Fit lead);         // everything the game lists in that wardrobe, in scope or not
 
+// The last wardrobe the mod saw for LEAD: this session's when it was read, else the one kept from an earlier session
+// (owned-jason.txt / owned-lucia.txt). To show what the lead not being played owns; never used for an unlock check.
+bool lastKnown(Fit lead);
+bool lastKnownOwns(Fit lead, uint32_t key);
+std::string lastKnownAge(Fit lead);  // "now", "20 min ago", "3 h ago", "2 days ago", "never read"
+
 }  // namespace wu::catalog

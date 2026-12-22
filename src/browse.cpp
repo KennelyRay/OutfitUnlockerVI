@@ -68,6 +68,36 @@ std::string dollars(uint64_t v) {  // 1234567 -> "1,234,567"
     return s;
 }
 
+// the search's words, and each word's other spelling ("grey" for "gray")
+std::vector<std::string> g_words;
+std::string g_wordsOf = "\x01";  // the search g_words was split from
+
+void splitWords() {
+    if (g_wordsOf == g_search) return;
+    g_wordsOf = g_search;
+    g_words.clear();
+    const std::string s = lower(g_search);
+    size_t i = 0;
+    while (i < s.size()) {
+        while (i < s.size() && s[i] == ' ') i++;
+        size_t j = i;
+        while (j < s.size() && s[j] != ' ') j++;
+        if (j > i) g_words.push_back(s.substr(i, j - i));
+        i = j;
+    }
+}
+std::string otherSpelling(const std::string& w) {
+    const size_t a = w.find("grey"), b = w.find("gray");
+    if (a != std::string::npos) return std::string(w).replace(a, 4, "gray");
+    if (b != std::string::npos) return std::string(w).replace(b, 4, "grey");
+    return {};
+}
+bool hasWord(const std::string& hay, const std::string& w) {
+    if (hay.find(w) != std::string::npos) return true;
+    const std::string o = otherSpelling(w);
+    return !o.empty() && hay.find(o) != std::string::npos;
+}
+
 bool fits(const Item& it, int lead) {
     if (lead == 0) return true;
     return it.fit == catalog::FitBoth || it.fit == catalog::FitUnknown || int(it.fit) == lead;
@@ -111,7 +141,7 @@ void rebuild() {
     g_builtKey = key;
     g_result.clear();
     const auto& items = catalog::items();
-    const std::string needle = lower(g_search);
+    splitWords();
     const size_t nCats = catalog::categories().size();
     std::vector<bool> present(nCats, false);
     g_catTotal.assign(nCats, 0);
@@ -131,7 +161,9 @@ void rebuild() {
         g_allTotal++;
         if (st == 1) g_allOwned++;
         if (g_cat >= 0 && it.category != g_cat) continue;
-        if (!needle.empty() && it.search.find(needle) == std::string::npos) continue;
+        bool all = true;
+        for (const auto& w : g_words) if (!hasWord(it.search, w)) { all = false; break; }
+        if (!all) continue;
         if (g_status == Status::Locked || g_status == Status::Unlocked) {
             if (st < 0 || (g_status == Status::Unlocked) != (st == 1)) continue;
         } else if (g_status == Status::Favourites) {
@@ -235,6 +267,9 @@ ui::Row itemRow(const Item& it) {
     r.sub = catName(it.category);
     if (const uint32_t p = storePrice(it.key)) r.sub += format("   \xC2\xB7   $%u", p);
     r.fav = lists::favourite(it.key);
+    // one character listed: does the other one own it (an item both can wear)? From the last time that wardrobe was read
+    if (g_char && fits(it, 3 - g_char) && catalog::lastKnownOwns(Fit(3 - g_char), it.key))
+        r.sub += g_char == 1 ? "   \xC2\xB7   Lucia owns it" : "   \xC2\xB7   Jason owns it";
     r.pill = st == 1 ? "OWNED" : st == 0 ? "LOCKED" : "NOT READ";
     r.pillColour = st == 1 ? style::kGood : st == 0 ? style::kInk2 : style::kInk3;
     if (!g_char && st >= 0 && it.fit != catalog::FitJason && it.fit != catalog::FitLucia) {
@@ -326,6 +361,34 @@ int rowOfItem(uint32_t key) {
     return -1;
 }
 
+const std::vector<std::string>& searchWords() {
+    splitWords();
+    return g_words;
+}
+
+std::vector<std::pair<size_t, size_t>> matches(const std::string& text, const std::vector<std::string>& words) {
+    std::vector<std::pair<size_t, size_t>> out;
+    const std::string low = lower(text);
+    for (const auto& w : words) {
+        for (const std::string& f : {w, otherSpelling(w)}) {
+            if (f.empty()) continue;
+            for (size_t at = low.find(f); at != std::string::npos; at = low.find(f, at + f.size())) out.emplace_back(at, f.size());
+        }
+    }
+    // merged, left to right
+    std::sort(out.begin(), out.end());
+    std::vector<std::pair<size_t, size_t>> merged;
+    for (const auto& m : out) {
+        if (!merged.empty() && m.first <= merged.back().first + merged.back().second) {
+            const size_t end = std::max(merged.back().first + merged.back().second, m.first + m.second);
+            merged.back().second = end - merged.back().first;
+        } else {
+            merged.push_back(m);
+        }
+    }
+    return merged;
+}
+
 void type(const std::string& utf8) {
     if (g_search.size() + utf8.size() <= 60) g_search += utf8;
 }
@@ -346,8 +409,8 @@ ui::Row row(int i) {
         r.label = "Search";
         r.value = g_search.empty() ? "Search by name, id or key" : g_search;
         r.valueColour = g_search.empty() ? style::kInk3 : style::kInk;
-        r.help = "Type to search by name, item id or key: partial and case-insensitive. Backspace deletes. The results "
-                 "update as you type.";
+        r.help = "Type to search by name, colour, item id or key: partial and case-insensitive, and several words in any order "
+                 "(\"jacket tan\"). Matches are highlighted in the list. Backspace deletes.";
         return r;
     }
     if (i == 1)
@@ -421,6 +484,8 @@ ui::Row row(int i) {
     ui::Row r = itemRow(items[size_t(members[at])]);
     r.sub = format("%zu/%zu colours", at + 1, members.size());
     if (const uint32_t p = storePrice(r.item)) r.sub += format("   \xC2\xB7   $%u", p);
+    if (g_char && fits(items[size_t(members[at])], 3 - g_char) && catalog::lastKnownOwns(Fit(3 - g_char), r.item))
+        r.sub += g_char == 1 ? "   \xC2\xB7   Lucia owns it" : "   \xC2\xB7   Jason owns it";
     r.colours = int(members.size());
     r.change = [gk, members, at](int d) {
         const auto& all = catalog::items();

@@ -25,6 +25,20 @@ constexpr uint32_t kGood = 0x4ADE80FFu, kWarn = 0xFBBF24FFu, kBad = 0xF87171FFu,
                    kViolet = 0xA78BFAFFu, kJason = 0x60A5FAFFu, kLucia = 0xF472B6FFu;
 constexpr uint32_t kSelect = 0xFFFFFF12u;
 
+// The menu's size and place (Settings > Menu look). While a view is set, everything drawn through these helpers is
+// scaled by S around (AX, AY), then moved by (DX, DY). Layout is still worked out in the menu's own units, and textW,
+// pillWidth and keycapWidth answer in those units. The menu sets it for its own drawing only: notifications never scale.
+void setView(float ax, float ay, float s, float dx, float dy);
+void clearView();
+float viewScale();  // 1 without a view
+// ViceHook's drawing calls, through the view, for the menu's own direct uses
+void clip(float x, float y, float w, float h);  // clipBegin
+void unclip();                                   // clipEnd
+void line(float x1, float y1, float x2, float y2, float width, uint32_t rgba);
+void styled(const char* utf8, float x, float y, float w, float h, int style);  // drawTextStyled (STYLE from textStyle)
+void image(int texture, float x, float y, float w, float h, float opacity);
+void imagePart(int texture, float sx, float sy, float sw, float sh, float x, float y, float w, float h, float opacity);
+
 uint32_t alpha(uint32_t rgba, uint32_t a);    // the same colour with alpha A (0..255)
 uint32_t fade(uint32_t rgba, float k);        // alpha times K (0..1)
 
@@ -54,7 +68,7 @@ void toggle(bool on, float xRight, float cy);
 // < and > chevrons drawn as lines (no font glyphs needed); DIR -1 left, 1 right, 2 down.
 void chevron(float cx, float cy, float s, int dir, uint32_t rgba);
 
-// a style for drawTextStyled (made once, cached by its values)
+// a style for styled() / drawTextStyled (made once, cached by its values; its size follows the view's scale)
 int textStyle(float size, uint32_t rgba, int fit, int font = kFontUi, float lineSpacing = 0.f, int align = 0);
 
 float ease(float t);  // ease-out cubic, T clamped to 0..1

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(VertixWardrobe VERSION 0.13.1 LANGUAGES CXX)
+project(VertixWardrobe VERSION 0.15.0 LANGUAGES CXX)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "ViceHook plugins are x64 only")
@@ -38,6 +38,7 @@ add_library(VertixWardrobe SHARED
   src/shopdata.cpp
   src/icons.cpp
   src/lists.cpp
+  src/looks.cpp
   src/padicons.cpp
   src/pictures.cpp
   src/menu.cpp

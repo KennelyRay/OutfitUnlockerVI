@@ -14,7 +14,13 @@ namespace {
 
 constexpr float kPi = 3.14159265f;
 constexpr float kAspect = 16.f / 9.f;
-constexpr float kScreenX = 0.40f;  // where the character stands, -1 left edge to 1 right edge (the menu is on the left)
+// Where the character stands, -1 left edge to 1 right edge: on the side away from the menu (Settings > Menu look), and
+// further out when the menu is drawn bigger.
+float screenX() {
+    const Config& c = config::get();
+    const float x = 0.40f + std::fmax(0.f, float(c.menuSize - 100) / 100.f) * 0.5f;
+    return c.menuRight ? -x : x;
+}
 
 Vector3 vec(float x, float y, float z) {
     Vector3 v;
@@ -187,7 +193,7 @@ void place(const Shot& s, const Vector3& target, float yawDeg, Vector3& cam, Vec
     const float ux = std::sin(th), uy = std::cos(th);   // from the ped towards the camera
     const float lx = std::cos(th), ly = -std::sin(th);  // the camera's left, as it looks at the ped
     const float halfW = s.dist * std::tan(s.fov * 0.5f * kPi / 180.f) * kAspect;
-    const float shift = kScreenX * halfW;  // look this far to the camera's left: the ped shows right of centre
+    const float shift = screenX() * halfW;  // look this far to the camera's left: the ped shows right of centre
     look = vec(target.x + lx * shift, target.y + ly * shift, target.z);
     cam = vec(look.x + ux * s.dist, look.y + uy * s.dist, target.z + s.lift);
 }
@@ -302,8 +308,10 @@ Frame frameFor(uint32_t item) {
     for (const char* p : {"Hats", "Helmets", "Masks", "Glasses", "Headphones", "Hairstyles", "Hair Color", "Facial Hair",
                           "Eyebrows", "Makeup", "Piercings", "Grills"})
         if (startsWith(n, p)) return Frame::Face;
+    // Tattoos: the names don't say where on the body one goes, and the game's slots for them aren't mapped yet (each
+    // preview logs its slot), so the upper body: arms, chest and back show as the view turns.
     for (const char* p : {"T-Shirts", "Shirts", "Sweatshirts", "Hoodies", "Jackets", "Vests", "Bras", "Chest Hair",
-                          "Body Armor", "Bags"})
+                          "Body Armor", "Bags", "Tattoos"})
         if (startsWith(n, p)) return Frame::Upper;
     return Frame::Full;
 }

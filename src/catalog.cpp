@@ -12,6 +12,7 @@
 #include "json.h"
 #include "log.h"
 #include "natives.h"
+#include "paths.h"
 #include "perf.h"
 #include "shopdata.h"
 
@@ -64,6 +65,52 @@ std::unordered_set<uint32_t> g_owned[3];
 DWORD g_ownedAt[3] = {};
 bool g_ownedRead[3] = {};
 bool g_stale[3] = {};  // something may have changed that lead's wardrobe since it was read
+
+// The last wardrobe read for each lead, kept in owned-jason.txt / owned-lucia.txt (the data folder) so the other lead's
+// can be shown in a later session too. For showing only: no check uses it.
+std::unordered_set<uint32_t> g_filed[3];
+uint64_t g_filedAt[3] = {};  // FILETIME (UTC) of that read, 0 for none
+bool g_filedLoaded = false;
+
+const wchar_t* filedName(int lead) { return lead == 1 ? L"owned-jason.txt" : L"owned-lucia.txt"; }
+uint64_t nowFt() {
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    return uint64_t(ft.dwHighDateTime) << 32 | ft.dwLowDateTime;
+}
+
+void loadFiled() {
+    if (g_filedLoaded) return;
+    g_filedLoaded = true;
+    for (int lead = 1; lead <= 2; lead++) {
+        FILE* f = nullptr;
+        if (_wfopen_s(&f, paths::dataFile(filedName(lead)).c_str(), L"r") || !f) continue;
+        char line[64];
+        unsigned long long at = 0;
+        while (std::fgets(line, sizeof line, f)) {
+            unsigned k = 0;
+            if (sscanf_s(line, "read=%llu", &at) == 1) continue;
+            if (line[0] != '#' && sscanf_s(line, "%x", &k) == 1) g_filed[lead].insert(k);
+        }
+        std::fclose(f);
+        g_filedAt[lead] = at;
+        log::line("Ownership: %s's last wardrobe read (owned-%s.txt): %zu items", lead == 1 ? "Jason" : "Lucia",
+                  lead == 1 ? "jason" : "lucia", g_filed[lead].size());
+    }
+}
+
+void saveFiled(int lead) {
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, paths::dataFile(filedName(lead)).c_str(), L"w") || !f) {
+        log::line("Ownership: couldn't write owned-%s.txt", lead == 1 ? "jason" : "lucia");
+        return;
+    }
+    std::fprintf(f, "# VertixWardrobe: %s's wardrobe as the game last listed it, to show it while playing the other lead.\n"
+                    "# Shown only: nothing is unlocked or checked from it. Deleting it changes nothing in the game.\n"
+                    "read=%llu\n", lead == 1 ? "Jason" : "Lucia", (unsigned long long)g_filedAt[lead]);
+    for (uint32_t k : g_filed[lead]) std::fprintf(f, "%08X\n", k);
+    std::fclose(f);
+}
 
 uint16_t otherCategory(int group) {
     for (size_t i = kMetaCatCount; i-- > 0;)
@@ -408,11 +455,38 @@ void refreshOwnership() {
     }
     g_ownedRead[lead] = true;
     g_ownedAt[lead] = GetTickCount();
+    // the file: rewritten when the list changed, else only its time (at most every 10 minutes)
+    loadFiled();
+    const uint64_t ft = nowFt();
+    if (g_filed[lead] != g_owned[lead] || ft - g_filedAt[lead] > 10ull * 60 * 10000000ull) {
+        g_filed[lead] = g_owned[lead];
+        g_filedAt[lead] = ft;
+        saveFiled(lead);
+    }
 }
 
 bool ownershipRead(Fit lead) { return (lead == FitJason || lead == FitLucia) && g_ownedRead[lead]; }
 bool owned(Fit lead, uint32_t key) { return ownershipRead(lead) && g_owned[lead].count(key) > 0; }
 size_t ownedTotal(Fit lead) { return ownershipRead(lead) ? g_owned[lead].size() : 0; }
+bool lastKnown(Fit lead) {
+    if (ownershipRead(lead)) return true;
+    if (lead != FitJason && lead != FitLucia) return false;
+    loadFiled();
+    return g_filedAt[lead] != 0;
+}
+bool lastKnownOwns(Fit lead, uint32_t key) {
+    if (ownershipRead(lead)) return g_owned[lead].count(key) > 0;
+    return lastKnown(lead) && g_filed[lead].count(key) > 0;
+}
+std::string lastKnownAge(Fit lead) {
+    if (ownershipRead(lead)) return ownershipAge(lead);
+    if (!lastKnown(lead)) return "never read";
+    const uint64_t s = (nowFt() - g_filedAt[lead]) / 10000000ull;
+    if (s < 120) return "now";
+    if (s < 7200) return format("%llu min ago", (unsigned long long)(s / 60));
+    if (s < 172800) return format("%llu h ago", (unsigned long long)(s / 3600));
+    return format("%llu days ago", (unsigned long long)(s / 86400));
+}
 std::string ownershipAge(Fit lead) {
     if (!ownershipRead(lead)) return "not read yet";
     const DWORD s = (GetTickCount() - g_ownedAt[lead]) / 1000;

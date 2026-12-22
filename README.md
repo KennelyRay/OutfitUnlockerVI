@@ -6,7 +6,7 @@ A ViceHook plugin for the Xbox Series build **1.0.2.1**, on the VODKA and Vodka-
 
 ![The Browse tab with an item selected, and the item panel on the right](docs/images/menu-browse.png)
 
-**Version 0.13.1**
+**Version 0.15.0**
 
 ---
 
@@ -94,19 +94,23 @@ Open and close it with **F11** (keyboard) or **hold RB + D-pad up** (controller)
 | Back / restore outfit / close | Esc | B |
 | Star a favourite | Ctrl+D | Y |
 | Search | type letters on the Browse tab | (keyboard only) |
+| Compare with your own outfit | hold Delete while previewing | hold X while previewing |
 | Turn the camera | Shift+← → | right stick |
 | Zoom the camera | mouse wheel | right stick up/down |
 
 ### Tabs
 
 - **Browse:** the whole catalogue with these rows:
-  - **Search** (type to filter);
+  - **Search**: type to filter. Several words match in any order (`jacket tan`), colours work (`red`, `grey` or `gray`), and the matches are highlighted;
   - **Character** (Jason, Lucia or both);
   - **Category**, with how many you own (e.g. `12/40`);
   - **Show** (All, Locked, Unlocked, Favourites, Recently previewed);
   - the item count and **Sort** order.
+
+  With one character chosen, an item both can wear says **Lucia owns it** (or Jason), and the item panel says since when, from the last time the mod read that character's wardrobe.
 - **Unlocked:** what Jason and Lucia own, read from the game's wardrobe, by category.
-- **Settings:** Legit Unlock, the camera, notifications, the menu key, colour grouping.
+- **Looks:** outfits you save from the menu. **Save what you're wearing** adds one (Look 1, Look 2...); Enter on a look offers **Wear it**, **Replace it** and **Delete it**, and the last two ask first. Wearing a look puts on only what that character owns, plus hair, makeup and tattoos; anything else is left out and named. Looks are kept in `looks.txt`, never in the game's save or its Saved Outfits.
+- **Settings:** Legit Unlock, the camera, notifications, the menu key, colour grouping, and the menu's size, side and background.
 - **Status:** the mod's checks (game build, ViceHook, runner, story mode, paid editions), the save folder, the backup and pending saves.
 
 ![The Browse filters: Character, Category with owned counts, Show and Sort](docs/images/browse-filters.png)
@@ -118,7 +122,8 @@ Open and close it with **F11** (keyboard) or **hold RB + D-pad up** (controller)
    - **Unlock** adds it to the wardrobe and puts your own outfit back;
    - **Unlock and wear** adds it and keeps it on;
    - **Cancel**.
-3. The row shows **PENDING SAVE** while the game autosaves, then **OWNED**. If no save happens within 90 seconds it shows **SAVE NEEDED**: save from the pause menu.
+   An item your character already owns offers **Wear it** instead: it stays on, and nothing is unlocked or paid. A hair, face or body look the game can't unlock (a hairstyle, tattoo, makeup and so on) offers **Apply haircut**, **Apply tattoo**, **Apply makeup** and so on: it stays on your character, the way a barber or tattoo parlour would put it on, but it is not added to the wardrobe. Both back up your saves first, like an unlock.
+3. After an unlock, the row shows **PENDING SAVE** while the game autosaves, then **OWNED**. If no save happens within 90 seconds it shows **SAVE NEEDED**: save from the pause menu.
 
 ![Previewing an item with the fitting-room camera](docs/images/preview-camera.png)
 ![The unlock options](docs/images/unlock-options.png)
@@ -150,6 +155,9 @@ All of them are in the menu's **Settings** tab, and in `mods\VertixWardrobe\Vert
 | Fitting-room camera | On | A camera beside the menu during previews. Off: the game's camera, in third person. |
 | Auto-turn | Off | The fitting-room camera turns slowly around your character. |
 | Group colours | On | An item's colours share one row; ← → picks the colour. |
+| Menu look: Size | 100% | 80% to 120%. |
+| Menu look: Side | Left | Left or right. The item panel and the fitting-room camera follow it. |
+| Menu look: Background | 100% | 40% to 100%: lower shows more of the game behind the menu. |
 | Notifications | On | The small cards in a corner: position and size can be changed. |
 | Menu key | F11 | Press Enter on it, then the new key. Pad combo: `[menu] pad_combo` in the ini. |
 | Item pictures | On | `[pictures] download`: pictures from gtafits.com, downloaded the first time an item is shown, then kept. |
@@ -167,6 +175,8 @@ Everything is in `mods\VertixWardrobe\`, never in the game's own files. Deleting
 | `backups\<date-time>\` | Copies of your saves, made before the first unlock of each session, each with a `RESTORE.txt` |
 | `unlocks.txt` | What the mod unlocked, so each start can check the game still has it. Nothing is re-applied from it. |
 | `favourites.txt`, `recent.txt`, `menu-state.ini` | Your favourites, recently previewed items and where the menu was |
+| `looks.txt` | The looks saved in the Looks tab (you can rename one by editing its name here) |
+| `owned-jason.txt`, `owned-lucia.txt` | The last wardrobe the mod read for each character, to show what the other one owns. Shown only, never used to unlock. |
 | `pictures\` | Item pictures downloaded from gtafits.com |
 | `icons\` | The game icons from `tools\extract-icons.ps1` (optional) |
 

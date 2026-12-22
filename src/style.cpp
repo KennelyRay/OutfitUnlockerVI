@@ -10,6 +10,32 @@
 
 namespace wu::style {
 
+namespace {
+struct View { bool on = false; float ax = 0.f, ay = 0.f, s = 1.f, dx = 0.f, dy = 0.f; };
+View g_view;
+float VX(float x) { return g_view.on ? g_view.ax + (x - g_view.ax) * g_view.s + g_view.dx : x; }
+float VY(float y) { return g_view.on ? g_view.ay + (y - g_view.ay) * g_view.s + g_view.dy : y; }
+float VS(float v) { return g_view.on ? v * g_view.s : v; }
+}  // namespace
+
+void setView(float ax, float ay, float s, float dx, float dy) { g_view = {true, ax, ay, s, dx, dy}; }
+void clearView() { g_view = View(); }
+float viewScale() { return g_view.on ? g_view.s : 1.f; }
+void clip(float x, float y, float w, float h) { clipBegin(VX(x), VY(y), VS(w), VS(h)); }
+void unclip() { clipEnd(); }
+void line(float x1, float y1, float x2, float y2, float width, uint32_t rgba) {
+    drawLine(VX(x1), VY(y1), VX(x2), VY(y2), VS(width), rgba);
+}
+void styled(const char* utf8, float x, float y, float w, float h, int style) {
+    drawTextStyled(utf8, VX(x), VY(y), VS(w), VS(h), style);
+}
+void image(int texture, float x, float y, float w, float h, float opacity) {
+    drawImage(texture, VX(x), VY(y), VS(w), VS(h), opacity);
+}
+void imagePart(int texture, float sx, float sy, float sw, float sh, float x, float y, float w, float h, float opacity) {
+    drawImagePart(texture, sx, sy, sw, sh, VX(x), VY(y), VS(w), VS(h), opacity);
+}
+
 uint32_t alpha(uint32_t rgba, uint32_t a) { return (rgba & 0xFFFFFF00u) | (a & 0xFFu); }
 uint32_t fade(uint32_t rgba, float k) {
     if (k < 0.f) k = 0.f;
@@ -20,20 +46,20 @@ uint32_t fade(uint32_t rgba, float k) {
 
 void rect(float x, float y, float w, float h, uint32_t rgba, float radius) {
     if (w <= 0.f || h <= 0.f || !(rgba & 0xFFu)) return;
-    if (radius <= 0.f) drawRect(x, y, w, h, rgba);
-    else drawGradient(x, y, w, h, rgba, rgba, 0, radius, 0.f);
+    if (radius <= 0.f) drawRect(VX(x), VY(y), VS(w), VS(h), rgba);
+    else drawGradient(VX(x), VY(y), VS(w), VS(h), rgba, rgba, 0, VS(radius), 0.f);
 }
 void vgrad(float x, float y, float w, float h, uint32_t top, uint32_t bottom, float radius) {
     if (w <= 0.f || h <= 0.f) return;
-    drawGradient(x, y, w, h, top, bottom, 0, radius, 0.f);
+    drawGradient(VX(x), VY(y), VS(w), VS(h), top, bottom, 0, VS(radius), 0.f);
 }
 void hgrad(float x, float y, float w, float h, uint32_t left, uint32_t right, float radius) {
     if (w <= 0.f || h <= 0.f) return;
-    drawGradient(x, y, w, h, left, right, 1, radius, 0.f);
+    drawGradient(VX(x), VY(y), VS(w), VS(h), left, right, 1, VS(radius), 0.f);
 }
 void outline(float x, float y, float w, float h, uint32_t rgba, float radius, float line) {
     if (w <= 0.f || h <= 0.f || !(rgba & 0xFFu)) return;
-    drawGradient(x, y, w, h, rgba, rgba, 0, radius, line);
+    drawGradient(VX(x), VY(y), VS(w), VS(h), rgba, rgba, 0, VS(radius), VS(line));
 }
 void circle(float cx, float cy, float d, uint32_t rgba) {
     const float w = d / kAspect;
@@ -46,8 +72,8 @@ float textW(const std::string& s, float size, int font) {
 }
 void text(const std::string& s, float x, float y, float size, uint32_t rgba, int align, int font) {
     if (s.empty()) return;
-    if (font == kFontUi) drawText(s.c_str(), x, y, size, rgba, align);
-    else drawTextFont(s.c_str(), x, y, size, rgba, align, font);
+    if (font == kFontUi) drawText(s.c_str(), VX(x), VY(y), VS(size), rgba, align);
+    else drawTextFont(s.c_str(), VX(x), VY(y), VS(size), rgba, align, font);
 }
 
 namespace {
@@ -138,16 +164,17 @@ void toggle(bool on, float xRight, float cy) {
 void chevron(float cx, float cy, float s, int dir, uint32_t rgba) {
     const float sx = s / kAspect, t = 0.0018f;
     if (dir == 2) {  // down
-        drawLine(cx - sx, cy - s * 0.5f, cx, cy + s * 0.5f, t, rgba);
-        drawLine(cx, cy + s * 0.5f, cx + sx, cy - s * 0.5f, t, rgba);
+        line(cx - sx, cy - s * 0.5f, cx, cy + s * 0.5f, t, rgba);
+        line(cx, cy + s * 0.5f, cx + sx, cy - s * 0.5f, t, rgba);
         return;
     }
     const float d = dir < 0 ? -1.f : 1.f;
-    drawLine(cx - sx * 0.5f * d, cy - s, cx + sx * 0.5f * d, cy, t, rgba);
-    drawLine(cx + sx * 0.5f * d, cy, cx - sx * 0.5f * d, cy + s, t, rgba);
+    line(cx - sx * 0.5f * d, cy - s, cx + sx * 0.5f * d, cy, t, rgba);
+    line(cx + sx * 0.5f * d, cy, cx - sx * 0.5f * d, cy + s, t, rgba);
 }
 
 int textStyle(float size, uint32_t rgba, int fit, int font, float lineSpacing, int align) {
+    size = VS(size);
     static std::map<std::tuple<float, uint32_t, int, int, float, int>, int> made;
     const auto key = std::make_tuple(size, rgba, fit, font, lineSpacing, align);
     if (const auto it = made.find(key); it != made.end()) return it->second;
@@ -177,6 +204,7 @@ float ease(float t) {
 namespace wu::style {
 void blurPanel(float x, float y, float w, float h, float radius, float strength, uint32_t tint) {
     if (w <= 0.f || h <= 0.f) return;
+    x = VX(x); y = VY(y); w = VS(w); h = VS(h); radius = VS(radius);
     const float rx = radius / kAspect;
     if (h > radius * 2.f) drawBlur(x, y + radius, w, h - radius * 2.f, strength, tint);
     if (w > rx * 2.f) {

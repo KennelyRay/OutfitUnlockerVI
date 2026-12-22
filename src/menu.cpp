@@ -1,6 +1,7 @@
 #include "menu.h"
 
 #include <atomic>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
@@ -15,6 +16,7 @@
 #include "game_state.h"
 #include "icons.h"
 #include "lists.h"
+#include "looks.h"
 #include "obtain.h"
 #include "pictures.h"
 #include "gates.h"
@@ -37,8 +39,8 @@ namespace {
 
 using ui::Row;
 
-enum class Tab { Browse, Unlocked, Settings, Status, Count };
-const char* const kTabNames[] = {"Browse", "Unlocked", "Settings", "Status"};
+enum class Tab { Browse, Unlocked, Looks, Settings, Status, Count };
+const char* const kTabNames[] = {"Browse", "Unlocked", "Looks", "Settings", "Status"};
 
 enum class Act { None, Up, Down, Left, Right, Accept, Back, PageUp, PageDown, NextTab, PrevTab, Erase, Favourite, TurnLeft,
                  TurnRight };
@@ -91,16 +93,78 @@ bool isOutfitSet(uint32_t item) {
     return it->category < cats.size() && cats[it->category].name == "Outfits & Uniforms";
 }
 
-enum class Opt { Unlock, UnlockWear, KeepOn, Cancel };
+// A hair, face or body look (Hairstyles, Tattoos, Makeup...: the categories of group 1). When the game can't unlock
+// one, the options offer to set it on the character instead, the way a barber or tattoo parlour would put it on.
+bool isLook(uint32_t item) {
+    const catalog::Item* it = catalog::find(item);
+    if (!it) return false;
+    const auto& cats = catalog::categories();
+    return it->category < cats.size() && cats[it->category].group == 1;
+}
+// What applying a look puts on, by its category: "haircut" for Hairstyles, "tattoo" for Tattoos... ("Apply haircut").
+std::string lookNoun(uint32_t item) {
+    const catalog::Item* it = catalog::find(item);
+    const auto& cats = catalog::categories();
+    const std::string cat = it && it->category < cats.size() ? cats[it->category].name : std::string();
+    if (cat == "Hairstyles") return "haircut";
+    if (cat == "Hair Color") return "hair colour";
+    if (cat == "Facial Hair") return "facial hair";
+    if (cat == "Facial Hair & Brow Color") return "colour";
+    if (cat == "Eyebrows") return "eyebrows";
+    if (cat == "Makeup") return "makeup";
+    if (cat == "Nails") return "nails";
+    if (cat == "Tattoos") return "tattoo";
+    if (cat == "Piercings & Earrings") return "piercing";
+    return "look";
+}
+// The playing lead's wardrobe, as last read from the game, has the item.
+bool ownedNow(uint32_t item) {
+    const game::Lead l = game::sample().lead;
+    const catalog::Fit fit = l == game::Lead::Jason ? catalog::FitJason : l == game::Lead::Lucia ? catalog::FitLucia : catalog::FitUnknown;
+    return fit != catalog::FitUnknown && catalog::ownershipRead(fit) && catalog::owned(fit, item);
+}
+
+// Wear: an owned item stays on. Set ("Apply haircut", "Apply tattoo"...): a look the game can't unlock stays on, still
+// locked.
+enum class Opt { Unlock, UnlockWear, KeepOn, Wear, Set, Cancel };
+enum class Box { Unlock, WearOnly, Owned, Look };
+
+// A small box of choices over the list (the Looks tab: wear, replace, delete, and the confirmations). Open while PICK is
+// set; PICK gets the chosen option's index (Back is the last option, Cancel or No).
+struct ChoiceBox {
+    std::string kicker, title, sub, text, help;
+    std::vector<std::pair<std::string, std::string>> opts;  // label, dim text on the right
+    std::function<void(int)> pick;
+    int sel = 0;
+};
+ChoiceBox g_box;
+void openBox(ChoiceBox b) {
+    b.sel = 0;
+    g_box = std::move(b);
+}
+
+// the options box (open while g_actionItem is set): which options, chosen when it opens and fixed until it closes
+uint32_t g_actionItem = 0;
+int g_actionSel = 0;
+Box g_actionBox = Box::Unlock;
+std::string g_actionWhy;  // Box::Look: why the game can't unlock it
+
+void openOptions(uint32_t item, Box box, std::string why = {}) {
+    g_actionItem = item;
+    g_actionSel = 0;
+    g_actionBox = box;
+    g_actionWhy = std::move(why);
+}
 std::vector<Opt> optionsFor(uint32_t item) {
-    if (isWearOnly(item)) return {Opt::KeepOn, Opt::Cancel};
+    switch (g_actionBox) {
+        case Box::WearOnly: return {Opt::KeepOn, Opt::Cancel};
+        case Box::Owned: return {Opt::Wear, Opt::Cancel};
+        case Box::Look: return {Opt::Set, Opt::Cancel};
+        default: break;
+    }
     if (isOutfitSet(item)) return {Opt::Unlock, Opt::Cancel};
     return {Opt::Unlock, Opt::UnlockWear, Opt::Cancel};
 }
-
-// the unlock options box: Unlock, Unlock and wear, Cancel (open while g_actionItem is set)
-uint32_t g_actionItem = 0;
-int g_actionSel = 0;
 
 // Where the player was, kept in menu-state.ini between sessions: the tab, each tab's row, and on Browse the item
 // selected (found again once the catalog is read: rows move when the list changes), with browse's filters
@@ -110,9 +174,10 @@ uint32_t selectedItem();
 
 void saveState() {
     const std::wstring ini = statePath();
-    WritePrivateProfileStringW(L"menu", L"tab", std::to_wstring(int(g_tab)).c_str(), ini.c_str());
+    // by name, so a new tab doesn't move the remembered ones
+    WritePrivateProfileStringW(L"menu", L"tab", widen(kTabNames[int(g_tab)]).c_str(), ini.c_str());
     for (int t = 0; t < int(Tab::Count); t++)
-        WritePrivateProfileStringW(L"menu", (L"row" + std::to_wstring(t)).c_str(), std::to_wstring(g_sel[t]).c_str(), ini.c_str());
+        WritePrivateProfileStringW(L"menu", (L"row_" + widen(kTabNames[t])).c_str(), std::to_wstring(g_sel[t]).c_str(), ini.c_str());
     const uint32_t item = g_tab == Tab::Browse ? selectedItem() : 0;
     const uint32_t keep = item ? item : g_restoreItem;  // closed before the catalog was read: keep the remembered one
     WritePrivateProfileStringW(L"menu", L"browse_item", keep ? widen(format("%08X", keep)).c_str() : L"", ini.c_str());
@@ -121,10 +186,15 @@ void saveState() {
 
 void loadState() {
     const std::wstring ini = statePath();
-    const int tab = int(GetPrivateProfileIntW(L"menu", L"tab", 0, ini.c_str()));
-    g_tab = tab >= 0 && tab < int(Tab::Count) ? Tab(tab) : Tab::Browse;
+    // the tab by name (0.15.0); before that by number, in the order Browse, Unlocked, Settings, Status
+    wchar_t tabName[32] = {};
+    GetPrivateProfileStringW(L"menu", L"tab", L"", tabName, 32, ini.c_str());
+    g_tab = Tab::Browse;
+    static const Tab kOldOrder[] = {Tab::Browse, Tab::Unlocked, Tab::Settings, Tab::Status};
+    if (tabName[0] >= L'0' && tabName[0] <= L'3' && !tabName[1]) g_tab = kOldOrder[tabName[0] - L'0'];
+    for (int t = 0; t < int(Tab::Count); t++) if (narrow(tabName) == kTabNames[t]) g_tab = Tab(t);
     for (int t = 0; t < int(Tab::Count); t++) {
-        const int row = int(GetPrivateProfileIntW(L"menu", (L"row" + std::to_wstring(t)).c_str(), 0, ini.c_str()));
+        const int row = int(GetPrivateProfileIntW(L"menu", (L"row_" + widen(kTabNames[t])).c_str(), 0, ini.c_str()));
         g_sel[t] = row >= -1 && row < 100000 ? row : 0;
     }
     wchar_t buf[32] = {};
@@ -162,11 +232,107 @@ constexpr float kBodyText = 0.0165f, kSmallText = 0.0132f, kSmall = 0.0118f;
 
 // the last input came from a pad (the footer shows pad buttons) or the keyboard
 std::atomic<bool> g_padLast{false};
+bool g_padX = false;  // X held on the pad: hold to compare
+int compareKey() { return config::get().menuKey == VK_DELETE ? VK_HOME : VK_DELETE; }
 
 std::string shortPath(const std::wstring& w, size_t max = 52) {
     std::string s = narrow(w);
     if (s.size() <= max) return s;
     return s.substr(0, 14) + "..." + s.substr(s.size() - (max - 17));
+}
+
+// ---- the Looks tab's actions ------------------------------------------------------------------------------------------------
+int playingLead() {
+    const game::Lead l = game::sample().lead;
+    return l == game::Lead::Jason ? 1 : l == game::Lead::Lucia ? 2 : 0;
+}
+const char* leadWord(int lead) { return lead == 1 ? "Jason" : lead == 2 ? "Lucia" : "?"; }
+
+// The look at INDEX, if it is still the one the box was opened for (a delete may have moved the list).
+const looks::Look* lookAt(size_t index, uint64_t at) {
+    const auto& all = looks::all();
+    return index < all.size() && all[index].at == at ? &all[index] : nullptr;
+}
+
+// What the player wears now, for saving as a look; empty, after saying why, when it can't be read now.
+std::vector<preview::WornPiece> wornForLook(const char* fail) {
+    if (!playingLead()) { flash(fail, "The mod can't tell whether you're playing Jason or Lucia right now.", true); return {}; }
+    if (preview::active()) { flash(fail, "Put your outfit back first: Esc/B ends the preview.", true); return {}; }
+    if (const std::string busy = game::busyReason(game::sample()); !busy.empty()) { flash(fail, busy, true); return {}; }
+    auto pieces = preview::wornNow();
+    if (pieces.empty()) flash(fail, "The game didn't list what you're wearing (ViceHook.log may say why).", true);
+    return pieces;
+}
+
+void saveCurrentLook() {
+    auto pieces = wornForLook("Can't save a look");
+    if (pieces.empty()) return;
+    looks::Look l;
+    l.lead = playingLead();
+    l.name = looks::nextName(l.lead);
+    l.pieces = std::move(pieces);
+    const std::string name = l.name;
+    const size_t n = l.pieces.size();
+    const bool ok = looks::add(std::move(l));
+    toast::push(ok ? toast::Kind::Success : toast::Kind::Warn, "Look saved",
+                format("%s: %zu pieces%s", name.c_str(), n, ok ? "" : " (looks.txt couldn't be written: kept until the game closes)"));
+}
+
+void wearLookAt(size_t index, uint64_t at) {
+    const looks::Look* l = lookAt(index, at);
+    if (!l) return;
+    const char* fail = "Can't wear the look";
+    if (const std::string b = gates::blockReason(); !b.empty()) { flash(fail, b, true); return; }
+    if (const std::string busy = game::busyReason(game::sample()); !busy.empty()) { flash(fail, busy, true); return; }
+    if (playingLead() != l->lead) { flash(fail, format("%s is %s's: play as %s to wear it.", l->name.c_str(), leadWord(l->lead), leadWord(l->lead)), true); return; }
+    // the next save keeps the look: the saves are backed up first (once a session, as before an unlock)
+    if (std::string why; !unlock::backupSaves(why)) { flash(fail, why + ". Nothing was changed.", true); return; }
+    if (const std::string why = preview::wearLook(l->lead, l->pieces, l->name); !why.empty()) flash(fail, why, true);
+}
+
+void openLookBox(size_t index) {
+    const auto& all = looks::all();
+    if (index >= all.size()) return;
+    const looks::Look& l = all[index];
+    const uint64_t at = l.at;
+    const std::string name = l.name;
+    ChoiceBox b;
+    b.kicker = "SAVED LOOK";
+    b.title = name;
+    b.sub = format("%s   \xC2\xB7   %zu pieces   \xC2\xB7   saved %s", leadWord(l.lead), l.pieces.size(), looks::when(l.at).c_str());
+    b.text = "Only what this character owns goes on, with hair, makeup and tattoos; anything else is left out and named. "
+             "Your saves are backed up first.";
+    b.help = "Wear it puts the look on. Replace saves what you are wearing now under this name. Delete removes it from "
+             "looks.txt. None of these touch the game's own Saved Outfits.";
+    b.opts = {{"Wear it", "Put this look on"}, {"Replace it", "With what you wear now"}, {"Delete it", ""}, {"Cancel", ""}};
+    b.pick = [index, at, name](int i) {
+        if (i == 0) { wearLookAt(index, at); return; }
+        if (i == 1 || i == 2) {  // never without asking
+            ChoiceBox c;
+            c.kicker = i == 1 ? "REPLACE LOOK" : "DELETE LOOK";
+            c.title = name;
+            c.text = i == 1 ? "Its pieces are replaced with what you are wearing now. This can't be undone."
+                            : "It is removed from looks.txt. This can't be undone.";
+            c.help = c.text;
+            c.opts = {{i == 1 ? "Yes, replace it" : "Yes, delete it", ""}, {"No", ""}};
+            const bool replace = i == 1;
+            c.pick = [index, at, name, replace](int k) {
+                if (k != 0 || !lookAt(index, at)) return;
+                if (replace) {
+                    auto pieces = wornForLook("Can't replace the look");
+                    if (pieces.empty()) return;
+                    const size_t n = pieces.size();
+                    const bool ok = looks::replace(index, std::move(pieces));
+                    toast::push(ok ? toast::Kind::Success : toast::Kind::Warn, "Look replaced", format("%s: %zu pieces", name.c_str(), n));
+                } else {
+                    const bool ok = looks::remove(index);
+                    toast::push(ok ? toast::Kind::Info : toast::Kind::Warn, "Look deleted", name);
+                }
+            };
+            openBox(std::move(c));
+        }
+    };
+    openBox(std::move(b));
 }
 
 // ---- static pages -------------------------------------------------------------------------------------------------------
@@ -178,7 +344,39 @@ void buildStatic(Tab tab) {
     const std::string block = gates::blockReason();
     if (!block.empty()) rows.push_back(ui::info("Disabled", block, block, true));
 
-    if (tab == Tab::Unlocked) {
+    if (tab == Tab::Looks) {
+        const int lead = playingLead();
+        rows.push_back(ui::heading("Save"));
+        Row save;
+        save.kind = Row::Action;
+        save.label = "Save what you're wearing";
+        save.value = lead ? leadWord(lead) : "";
+        save.help = "Saves the whole outfit on your character now as a new look (Look 1, Look 2...), in looks.txt in the "
+                    "mod's folder. Nothing is written to the game's save or its Saved Outfits. Rename a look by editing "
+                    "its name in looks.txt.";
+        save.use = [] { saveCurrentLook(); };
+        rows.push_back(save);
+        const auto& all = looks::all();
+        int mine = 0, theirs = 0;
+        for (const auto& l : all) (l.lead == lead ? mine : theirs)++;
+        Row head = ui::heading(lead ? format("%s's looks", leadWord(lead)) : std::string("Looks"));
+        head.value = std::to_string(mine);
+        rows.push_back(head);
+        for (size_t i = 0; i < all.size(); i++) {
+            if (all[i].lead != lead) continue;
+            Row r;
+            r.kind = Row::Action;
+            r.label = all[i].name;
+            r.value = format("%zu pieces   \xC2\xB7   %s", all[i].pieces.size(), looks::when(all[i].at).c_str());
+            r.help = "Enter / A: wear it, replace it with what you're wearing, or delete it.";
+            r.use = [i] { openLookBox(i); };
+            rows.push_back(r);
+        }
+        if (!mine) rows.push_back(ui::info("No looks saved yet", "", "Put an outfit together, then choose Save what you're wearing."));
+        if (theirs)
+            rows.push_back(ui::info(format("%s has %d saved look%s", leadWord(3 - lead), theirs, theirs == 1 ? "" : "s"), "",
+                                    "Each look is for the character who wore it: play as them to wear theirs."));
+    } else if (tab == Tab::Unlocked) {
         // drawn by unlocked.cpp (pageCount/pageRow); nothing static here
     } else if (tab == Tab::Settings) {
         const Config& c = config::get();
@@ -231,6 +429,29 @@ void buildStatic(Tab tab) {
         group.use = [] { config::setGroupColours(!config::get().groupColours); };
         group.change = [](int) { config::setGroupColours(!config::get().groupColours); };
         rows.push_back(group);
+        rows.push_back(ui::heading("Menu look"));
+        Row msize;
+        msize.kind = Row::Choice;
+        msize.label = "Size";
+        msize.value = std::to_string(c.menuSize) + "%";
+        msize.help = "How big the menu and its item panel are drawn: 80% to 120%. Bigger sizes move up to stay on the screen.";
+        msize.change = [](int d) { config::setMenuSize(config::get().menuSize + 10 * d); };
+        rows.push_back(msize);
+        Row side;
+        side.kind = Row::Choice;
+        side.label = "Side";
+        side.value = c.menuRight ? "Right" : "Left";
+        side.help = "Which side of the screen the menu is on. The item panel goes beside it, towards the middle, and the "
+                    "fitting-room camera puts your character on the other side.";
+        side.change = [](int) { config::setMenuRight(!config::get().menuRight); };
+        rows.push_back(side);
+        Row bg;
+        bg.kind = Row::Choice;
+        bg.label = "Background";
+        bg.value = std::to_string(c.menuOpacity) + "%";
+        bg.help = "How solid the menu's background is: 40% to 100%. Lower shows more of the game behind it; the text stays solid.";
+        bg.change = [](int d) { config::setMenuOpacity(config::get().menuOpacity + 10 * d); };
+        rows.push_back(bg);
         rows.push_back(ui::heading("Notifications"));
         auto sample = [] { toast::push(toast::Kind::Success, "Notification", "this is how they look"); };
         Row note;
@@ -432,6 +653,7 @@ void closeMenu() {
     g_capturing = false;
     g_cardNoticeUntil = 0;
     g_actionItem = 0;
+    g_box = ChoiceBox();
     preview::restore("menu closed");
     fitcam::stop("menu closed");
     saveState();
@@ -474,6 +696,19 @@ void apply(Act a) {
         flash("Unlocking", "please wait a moment");
         return;
     }
+    if (g_box.pick) {  // a choice box takes every key until it is closed
+        const int n = int(g_box.opts.size());
+        if (a == Act::Up) g_box.sel = (g_box.sel + n - 1) % n;
+        else if (a == Act::Down) g_box.sel = (g_box.sel + 1) % n;
+        else if (a == Act::Back) g_box = ChoiceBox();
+        else if (a == Act::Accept) {
+            const auto pick = g_box.pick;
+            const int i = g_box.sel;
+            g_box = ChoiceBox();
+            pick(i);  // it may open the next box (a confirmation)
+        }
+        return;
+    }
     if (g_actionItem) {  // the unlock options box takes every key until it is closed
         const std::vector<Opt> opts = optionsFor(g_actionItem);
         const int n = int(opts.size());
@@ -491,6 +726,33 @@ void apply(Act a) {
                     toast::push(toast::Kind::Success, "Kept on", "save an outfit at a clothing store to keep it");
                 } else {
                     flash("Can't keep it on", "The preview changed meanwhile. Preview it again and retry.", true);
+                }
+                return;
+            }
+            if (chosen == Opt::Wear || chosen == Opt::Set) {
+                const bool wear = chosen == Opt::Wear;
+                const std::string noun = lookNoun(item);
+                const std::string failText = wear ? "Can't wear it" : "Can't apply the " + noun;
+                const char* fail = failText.c_str();
+                // the same blocks as an unlock: online, a mission, a cutscene, a switch (the preview also undoes itself then)
+                if (const std::string b = gates::blockReason(); !b.empty()) { flash(fail, b, true); return; }
+                if (const std::string busy = game::busyReason(game::sample()); !busy.empty()) { flash(fail, busy, true); return; }
+                // the next save keeps the look: the saves are backed up first (once a session, as before an unlock)
+                if (std::string why; !unlock::backupSaves(why)) { flash(fail, why + ". Nothing was changed.", true); return; }
+                const catalog::Item* it = catalog::find(item);
+                const std::string name = it ? it->display() : format("Item %08X", item);
+                if (!preview::commit(item, wear ? "worn: already in the wardrobe" : "applied: a look the game can't unlock")) {
+                    flash(fail, "The preview changed meanwhile. Preview it again and retry.", true);
+                    return;
+                }
+                fitcam::stop(wear ? "worn" : "applied");
+                if (wear) {
+                    log::line("Wear: %s (%08X) stays on; it is already in the wardrobe", name.c_str(), item);
+                    toast::push(toast::Kind::Success, "Wearing", name);
+                } else {
+                    log::important("Apply: %s (%08X) stays on, not unlocked (the game can't unlock it: %s)", name.c_str(), item,
+                                   g_actionWhy.c_str());
+                    toast::push(toast::Kind::Success, "Applied " + noun, name + " (not unlocked)");
                 }
                 return;
             }
@@ -556,19 +818,38 @@ void apply(Act a) {
         if (r.use) r.use();
         else if (r.kind == Row::Item && r.item) {
             if (isOutfitSet(r.item)) {  // no preview for a set: straight to the options
+                if (ownedNow(r.item)) {
+                    flash("Already yours", "An outfit set can't be put on from here: wear it from the game's wardrobe.");
+                    return;
+                }
                 const std::string why = unlock::whyNot(r.item);
                 if (!why.empty()) { flash("Can't unlock", why, true); return; }
-                g_actionItem = r.item;
-                g_actionSel = 0;
+                openOptions(r.item, Box::Unlock);
                 return;
             }
-            if (preview::target() == r.item) {  // already on: Enter/A again offers the unlock options
+            if (preview::target() == r.item) {  // already on: Enter/A again offers the options
                 if (preview::previewing() != r.item) return;  // still loading
-                if (isWearOnly(r.item)) { g_actionItem = r.item; g_actionSel = 0; return; }
+                if (isWearOnly(r.item)) { openOptions(r.item, Box::WearOnly); return; }
+                if (ownedNow(r.item)) { openOptions(r.item, Box::Owned); return; }
                 const std::string why = unlock::whyNot(r.item);
-                if (!why.empty()) { flash("Can't unlock", why, true); return; }
-                g_actionItem = r.item;
-                g_actionSel = 0;
+                if (why.empty()) { openOptions(r.item, Box::Unlock); return; }
+                // a hair, face or body look the game can't unlock: offer to set it instead, unless nothing may change
+                // now (online, a mission, a cutscene...), which says so the same way as before
+                const bool blocked = !gates::blockReason().empty() || !game::busyReason(game::sample()).empty();
+                if (isLook(r.item) && !blocked) {
+                    log::line("Apply: %08X can't be unlocked (%s); offering to apply it", r.item, why.c_str());
+                    // "Can't unlock Buzz Cut: it can't be...": the help line says "Why it can't be unlocked:" already
+                    std::string reason = why;
+                    const std::string perm = "Can't be permanently unlocked: ";
+                    if (reason.rfind(perm, 0) == 0) reason.erase(0, perm.size());
+                    else if (reason.rfind("Can't unlock ", 0) == 0) {
+                        if (const size_t c = reason.find(": "); c != std::string::npos) reason.erase(0, c + 2);
+                    }
+                    if (!reason.empty()) reason[0] = char(std::toupper(static_cast<unsigned char>(reason[0])));
+                    openOptions(r.item, Box::Look, reason);
+                    return;
+                }
+                flash("Can't unlock", why, true);
                 return;
             }
             const std::string why = preview::request(r.item);
@@ -586,6 +867,7 @@ void pollPad() {
     VhPad pad{};
     const bool have = getPadState(&pad) != FALSE;
     const WORD b = have ? pad.buttons : 0;
+    g_padX = (b & PAD_X) != 0;
     const Config& c = config::get();
 
     bool comboNow = !c.padCombo.empty();
@@ -661,7 +943,7 @@ std::string upper(std::string s) {
 // character_switch.ztd (the character wheel's portraits, 172 x 172 cut-outs) and pausemenu_textures.ztd (white
 // 64 x 64 pause-menu glyphs).
 const char* const kLeadPicture[3] = {"", "switch_jason", "switch_lucia"};
-const char* const kTabIcon[] = {"index_retail", "index_progress", "index_settings", "index_brief"};
+const char* const kTabIcon[] = {"index_retail", "index_progress", "blip_ambient_wardrobe", "index_settings", "index_brief"};
 constexpr const char* kLockIcon = "lock";
 constexpr const char* kArrowLeft = "selection_arrow_left";
 constexpr const char* kArrowRight = "selection_arrow_right";
@@ -732,14 +1014,14 @@ void drawRow(const Row& r, float ry, bool selected) {
         // a magnifier
         const float mx = fx + 0.014f, d = 0.0105f;
         outline(mx - d * 0.5f / kAspect, cy - d * 0.5f - 0.001f, d / kAspect, d, kInk2, d * 0.5f, 0.0016f);
-        drawLine(mx + d * 0.30f / kAspect, cy + d * 0.30f - 0.001f, mx + d * 0.62f / kAspect, cy + d * 0.62f - 0.001f, 0.0018f, kInk2);
+        line(mx + d * 0.30f / kAspect, cy + d * 0.30f - 0.001f, mx + d * 0.62f / kAspect, cy + d * 0.62f - 0.001f, 0.0018f, kInk2);
         const bool placeholder = r.valueColour == kInk3;
         const float tx = mx + 0.012f;
-        clipBegin(fx, fy, fw - 0.012f, fh);
+        clip(fx, fy, fw - 0.012f, fh);
         text(r.value, tx, textTop(cy, kBodyText), kBodyText, placeholder ? kInk3 : kInk);
         if (selected && !placeholder && (GetTickCount64() / 530) % 2 == 0)
             rect(tx + textW(r.value, kBodyText) + 0.0015f, cy - kBodyText * 0.45f, 0.0012f, kBodyText * 0.9f, kAccent);
-        clipEnd();
+        unclip();
         return;
     }
 
@@ -837,9 +1119,19 @@ void drawRow(const Row& r, float ry, bool selected) {
             xr -= sw + 0.010f;
         }
     }
-    clipBegin(lx, ry, std::max(0.02f, xr - lx - 0.004f), kRowH);
+    clip(lx, ry, std::max(0.02f, xr - lx - 0.004f), kRowH);
+    // the search's words, highlighted in an item's name (Browse)
+    if (r.kind == Row::Item && g_tab == Tab::Browse) {
+        const auto& words = browse::searchWords();
+        if (!words.empty())
+            for (const auto& m : browse::matches(r.label, words)) {
+                const float hx = lx + textW(r.label.substr(0, m.first), kBodyText);
+                const float hw = textW(r.label.substr(m.first, m.second), kBodyText);
+                rect(hx - 0.0008f, cy - kBodyText * 0.62f, hw + 0.0016f, kBodyText * 1.24f, alpha(kAccent, 0x48), 0.003f);
+            }
+    }
     text(r.label, lx, textTop(cy, kBodyText), kBodyText, labelColour);
-    clipEnd();
+    unclip();
 }
 
 // The card under the list: the selected item (what it is, how to get it) or the row's help.
@@ -851,16 +1143,16 @@ void drawItemCard(const catalog::Item& it, float x, float y, float w, float h) {
                       : it.fit == catalog::FitBoth ? "JASON & LUCIA" : "FIT UNKNOWN";
     const uint32_t fitColour = it.fit == catalog::FitJason ? kJason : it.fit == catalog::FitLucia ? kLucia : kInk2;
     const float fw = pill(fit, cx + cw, y + 0.020f, fitColour);
-    clipBegin(cx, y, cw - fw - 0.010f, 0.036f);
+    clip(cx, y, cw - fw - 0.010f, 0.036f);
     text(it.display(), cx, y + 0.0085f, 0.0215f, kInk, 0, kFontSemi);
-    clipEnd();
+    unclip();
     const auto& cats = catalog::categories();
     std::string meta = it.category < cats.size() ? cats[it.category].name : "Other";
     meta += format("   \xC2\xB7   %08X", it.key);
     if (!it.id.empty() && it.id != it.name) meta += "   \xC2\xB7   " + it.id;
-    clipBegin(cx, y + 0.034f, cw, 0.020f);
+    clip(cx, y + 0.034f, cw, 0.020f);
     text(meta, cx, y + 0.0365f, kSmallText, kInk3);
-    clipEnd();
+    unclip();
 
     // how to get it
     float yy = y + 0.064f;
@@ -877,13 +1169,13 @@ void drawItemCard(const catalog::Item& it, float x, float y, float w, float h) {
     if (unlock::markOf(it.key) == unlock::Mark::Cant) {
         const int warnStyle = textStyle(kSmallText, kWarn, VH_TEXT_SHRINK);
         const std::string why = "Can't be permanently unlocked: " + unlock::cantWhy(it.key) + ".";
-        if (warnStyle >= 0) drawTextStyled(why.c_str(), cx, yy, cw, 0.022f, warnStyle);
+        if (warnStyle >= 0) styled(why.c_str(), cx, yy, cw, 0.022f, warnStyle);
         yy += 0.023f;
     }
     // the full text is in the side panel; here only a pointer to it
     const int st = textStyle(0.0142f, kInk3, VH_TEXT_SHRINK, kFontUi, 1.05f);
     if (st >= 0 && bottom > yy + 0.010f)
-        drawTextStyled("Picture, price and how to get it: in the panel on the right.", cx, yy, cw, bottom - yy, st);
+        styled("Picture, price and how to get it: in the panel on the right.", cx, yy, cw, bottom - yy, st);
 }
 
 // The panel right of the menu for the selected item: its picture, price, status and how to get it.
@@ -892,8 +1184,9 @@ void drawItemCard(const catalog::Item& it, float x, float y, float w, float h) {
 constexpr float kSideGap = 0.010f, kSideW = 0.190f;
 void drawSidePanel(const catalog::Item& it, const Row& row, float x, float y, float h) {
     const float w = kSideW, r = kRadius, pad = 0.014f, cx = x + pad, cw = w - pad * 2.f;
-    blurPanel(x, y, w, h, r, 0.012f, kBlurTint);
-    vgrad(x, y, w, h, kPanelTop, kPanelBottom, r);
+    const float bgk = float(config::get().menuOpacity) / 100.f;
+    blurPanel(x, y, w, h, r, 0.012f * bgk, fade(kBlurTint, bgk));
+    vgrad(x, y, w, h, fade(kPanelTop, bgk), fade(kPanelBottom, bgk), r);
     outline(x, y, w, h, kHairline, r, 0.0011f);
     hgrad(x + 0.014f, y, w - 0.028f, 0.0020f, kAccentA, kAccentB, 0.001f);
 
@@ -903,9 +1196,9 @@ void drawSidePanel(const catalog::Item& it, const Row& row, float x, float y, fl
                       : it.fit == catalog::FitBoth ? "BOTH" : "?";
     const uint32_t fitColour = it.fit == catalog::FitJason ? kJason : it.fit == catalog::FitLucia ? kLucia : kInk2;
     const float fw = pill(fit, cx + cw, yy + 0.010f, fitColour);
-    clipBegin(cx, yy - 0.004f, cw - fw - 0.008f, 0.030f);
+    clip(cx, yy - 0.004f, cw - fw - 0.008f, 0.030f);
     text(it.display(), cx, yy, 0.0190f, kInk, 0, kFontSemi);
-    clipEnd();
+    unclip();
     yy += 0.034f;
 
     // the picture
@@ -919,7 +1212,7 @@ void drawSidePanel(const catalog::Item& it, const Row& row, float x, float y, fl
         // the pictures are cut out (clear background) and much of the clothing is black: a light card behind them
         vgrad(cx, yy, cw, bh, 0xEEF0F4F2u, 0xC9CED8F2u, 0.010f);
         const float ph = bh - 0.040f;
-        drawImage(pic, cx + cw * 0.5f - ph * 0.5f / kAspect, yy + 0.008f, ph / kAspect, ph, 1.f);
+        image(pic, cx + cw * 0.5f - ph * 0.5f / kAspect, yy + 0.008f, ph / kAspect, ph, 1.f);
     } else {
         rect(cx, yy, cw, bh, kCard, 0.010f);
         outline(cx, yy, cw, bh, kCardLine, 0.010f, 0.0010f);
@@ -932,10 +1225,10 @@ void drawSidePanel(const catalog::Item& it, const Row& row, float x, float y, fl
     const bool onBody = preview::target() == it.key && preview::previewing() != 0;
     const std::string caption = onBody ? "On your character now" : pic >= 0 ? "Picture: gtafits.com"
                                 : pic == -2 ? "Loading picture..." : cat;
-    clipBegin(cx + 0.006f, yy + bh - 0.030f, cw - 0.012f, 0.026f);
+    clip(cx + 0.006f, yy + bh - 0.030f, cw - 0.012f, 0.026f);
     const uint32_t captionColour = pic >= 0 ? (onBody ? 0x4F46E5FFu : 0x4B5262FFu) : onBody ? kAccent : kInk3;
     text(caption, cx + cw * 0.5f, textTop(yy + bh - 0.017f, kSmallText), kSmallText, captionColour, 1);
-    clipEnd();
+    unclip();
     yy += bh + 0.016f;
 
     // price
@@ -956,6 +1249,24 @@ void drawSidePanel(const catalog::Item& it, const Row& row, float x, float y, fl
     else text("-", cx + 0.050f, textTop(yy, 0.0150f), 0.0150f, kInk3);
     yy += 0.026f;
 
+    // the lead not being played, for an item both can wear: from the last time the mod read that wardrobe
+    if (it.fit == catalog::FitBoth || it.fit == catalog::FitUnknown) {
+        const game::Lead pl = game::sample().lead;
+        const catalog::Fit other = pl == game::Lead::Jason ? catalog::FitLucia : pl == game::Lead::Lucia ? catalog::FitJason
+                                                                                                   : catalog::FitUnknown;
+        if (other != catalog::FitUnknown) {
+            const char* who = other == catalog::FitJason ? "JASON" : "LUCIA";
+            text(who, cx, textTop(yy, kSmall), kSmall, kAccent, 0, kFontSemi);
+            const std::string line = !catalog::lastKnown(other) ? "Not read yet: play as them once with the menu open"
+                                     : format("%s, as of %s", catalog::lastKnownOwns(other, it.key) ? "Owns it" : "Doesn't own it",
+                                              catalog::lastKnownAge(other).c_str());
+            clip(cx + 0.050f, yy - 0.012f, cw - 0.050f, 0.024f);
+            text(line, cx + 0.050f, textTop(yy, kSmallText), kSmallText, kInk2);
+            unclip();
+            yy += 0.026f;
+        }
+    }
+
     // how to get it: the chips (two lines at most), then the text
     label("HOW TO GET IT");
     yy += 0.018f;
@@ -974,7 +1285,7 @@ void drawSidePanel(const catalog::Item& it, const Row& row, float x, float y, fl
     yy += 0.018f;
     const float bottom = y + h - 0.014f;
     const int st = textStyle(0.0142f, kInk2, VH_TEXT_SHRINK, kFontUi, 1.05f);
-    if (st >= 0 && bottom > yy + 0.010f) drawTextStyled(obtain::describe(it).c_str(), cx, yy, cw, bottom - yy, st);
+    if (st >= 0 && bottom > yy + 0.010f) styled(obtain::describe(it).c_str(), cx, yy, cw, bottom - yy, st);
 }
 
 void drawBanner(const std::string& line, float x, float y, float w) {
@@ -986,9 +1297,9 @@ void drawBanner(const std::string& line, float x, float y, float w) {
         const float ph = float((t / 140 + ULONGLONG(3 - i)) % 3) / 2.f;
         circle(x + 0.012f + float(i) * 0.0065f, cy, 0.0055f, fade(kAccent, 0.35f + 0.65f * (1.f - ph)));
     }
-    clipBegin(x + 0.034f, y, w - 0.040f, h);
+    clip(x + 0.034f, y, w - 0.040f, h);
     text(line, x + 0.034f, textTop(cy, kSmallText), kSmallText, kInk, 0);
-    clipEnd();
+    unclip();
 }
 
 // the footer's hints: a key (or pad button) and what it does
@@ -1010,8 +1321,9 @@ void drawHints(std::initializer_list<Hint> hints, float y) {
         else if (k == "TYPE") { if (pad) continue; k = "A-Z"; }
         else if (k == "FAV") k = pad ? "Y" : "Ctrl+D";
         else if (k == "TURN") k = pad ? "RSTICK" : "Shift+\xE2\x86\x90\xE2\x86\x92";
+        else if (k == "CMP") k = pad ? "X" : compareKey() == VK_HOME ? "Home" : "Del";
         const float need = keycapWidth(k, pad) + 0.005f + textW(h.label, kSmallText);
-        if (x + need > end) break;
+        if (x + need > end) continue;  // a shorter one after it may still fit (Back, at the end)
         x += keycap(k, x, cy, pad) + 0.005f;
         text(h.label, x, textTop(cy, kSmallText), kSmallText, kInk2);
         x += textW(h.label, kSmallText) + 0.014f;
@@ -1048,11 +1360,23 @@ void draw() {
     const float h = kHeadH + kTabH + listH + kGap + kCardH + kGap + kFootH;
     float y = kY;
 
+    // Settings > Menu look: everything below is drawn in the menu's own units, scaled around its top-left corner and
+    // moved to its side (style::setView); taller sizes move up to stay on the screen. Cleared on the way out.
+    const Config& lookCfg = config::get();
+    {
+        const float s = float(lookCfg.menuSize) / 100.f;
+        const float left = lookCfg.menuRight ? 1.f - kX - kW * s : kX;
+        const float top = kY + h * s <= 0.985f ? kY : std::max(0.015f, 0.985f - h * s);
+        setView(kX, kY, s, left - kX, top - kY);
+    }
+    struct ViewEnd { ~ViewEnd() { clearView(); } } viewEnd;
+    const float bgk = float(lookCfg.menuOpacity) / 100.f;  // Background: the panels' fill, not the text
+
     // the panel: the game blurred behind it (with ViceHook.ini [overlay] in_frame=1; else only the tint), the rounded
     // corners left out of the blur
     const float r = kRadius;
-    blurPanel(kX, kY, kW, h, r, 0.012f, kBlurTint);
-    vgrad(kX, kY, kW, h, kPanelTop, kPanelBottom, r);
+    blurPanel(kX, kY, kW, h, r, 0.012f * bgk, fade(kBlurTint, bgk));
+    vgrad(kX, kY, kW, h, fade(kPanelTop, bgk), fade(kPanelBottom, bgk), r);
     outline(kX, kY, kW, h, kHairline, r, 0.0011f);
 
     // header: the name, the lead being played, the version
@@ -1109,7 +1433,7 @@ void draw() {
     } else {
         g_hlY = -1.f;
     }
-    clipBegin(kX, listY, kW, listH);
+    clip(kX, listY, kW, listH);
     for (int i = 0; i < kVisibleRows; i++) {  // only the rows on screen are built
         const int idx = scroll + i;
         if (idx >= n) break;
@@ -1117,7 +1441,7 @@ void draw() {
         drawRow(row, listY + kRowH * float(i), idx == sel);
         if (idx == sel) { selected = row; haveSelected = true; }
     }
-    clipEnd();
+    unclip();
     if (n > kVisibleRows) {
         const float trackY = listY + 0.004f, trackH = listH - 0.008f;
         const float barH = std::max(0.02f, trackH * float(kVisibleRows) / float(n));
@@ -1144,15 +1468,25 @@ void draw() {
         const float ix = mx + 0.016f, iw = mw - 0.032f;
         const bool experimental = it && it->experimental;
         const bool wearOnly = it && it->wearOnly;
-        text(wearOnly ? "OUTFIT ONLY" : experimental ? "EXPERIMENTAL UNLOCK" : "UNLOCK ITEM", ix, my + 0.016f, kSmall,
-             wearOnly ? kInfo : experimental ? kWarn : kAccent, 0, kFontSemi);
-        clipBegin(ix, my + 0.030f, iw, 0.030f);
+        const bool owned = g_actionBox == Box::Owned, look = g_actionBox == Box::Look;
+        const bool lookItem = isLook(g_actionItem);
+        const std::string title = owned ? (lookItem ? "ALREADY YOURS" : "WEAR ITEM") : look ? upper("Apply " + lookNoun(g_actionItem))
+                                  : wearOnly ? "OUTFIT ONLY" : experimental ? "EXPERIMENTAL UNLOCK" : "UNLOCK ITEM";
+        text(title, ix, my + 0.016f, kSmall,
+             owned || look || wearOnly ? kInfo : experimental ? kWarn : kAccent, 0, kFontSemi);
+        clip(ix, my + 0.030f, iw, 0.030f);
         text(name, ix, my + 0.031f, 0.0215f, kInk, 0, kFontSemi);
-        clipEnd();
+        unclip();
         text(format("for %s%s%s", lead, cat.empty() ? "" : "   \xC2\xB7   ", cat.c_str()), ix, my + 0.060f, kSmallText, kInk2);
-        const int st = textStyle(kSmallText, experimental ? kWarn : kInk3, VH_TEXT_SHRINK);
+        const int st = textStyle(kSmallText, experimental && !owned && !look ? kWarn : kInk3, VH_TEXT_SHRINK);
         if (st >= 0)
-            drawTextStyled(wearOnly
+            styled(owned
+                               ? "It is already in this character's wardrobe. It stays on, just as if you had picked it in "
+                                 "the game's wardrobe."
+                           : look
+                               ? "The game can't unlock it, so it isn't added to the wardrobe. Applying it puts it on this "
+                                 "character and leaves it on, the way a barber or tattoo parlour would. It stays locked."
+                           : wearOnly
                                ? "The game keeps no ownership record for it, so it can't be unlocked. Keep it on, then "
                                  "save an outfit at a clothing store: the game keeps it inside a saved outfit."
                            : experimental
@@ -1170,8 +1504,11 @@ void draw() {
             shopdata::Info sd;
             if (shopdata::find(g_actionItem, sd) && shopdata::stocked(g_actionItem)) price = sd.price;
         }
-        const auto textOf = [price](Opt o) -> OptText {
+        const std::string applyLabel = "Apply " + lookNoun(g_actionItem);
+        const auto textOf = [price, lookItem, &applyLabel](Opt o) -> OptText {
             switch (o) {
+                case Opt::Wear: return {lookItem ? applyLabel : "Wear it", "Already yours: keep it on"};
+                case Opt::Set: return {applyLabel, "Keep it on, not unlocked"};
                 case Opt::Unlock: return {"Unlock", price ? format("Pay $%u, add it to the wardrobe", price) : "Add it to the wardrobe"};
                 case Opt::UnlockWear: return {"Unlock and wear", price ? format("Pay $%u, add it, keep it on", price) : "Add it and keep it on"};
                 case Opt::KeepOn: return {"Keep it on", "Then save it as an outfit"};
@@ -1189,6 +1526,32 @@ void draw() {
             text(opts[i].label, ix + 0.012f, textTop(ocy, 0.0155f), 0.0155f, on ? 0xFFFFFFFFu : kInk, 0, kFontSemi);
             if (!opts[i].sub.empty())
                 text(opts[i].sub, ix + iw - 0.012f, textTop(ocy, kSmallText), kSmallText, on ? 0xFFFFFFD0u : kInk3, 2);
+        }
+    }
+    // a choice box (the Looks tab), over the list
+    if (g_box.pick) {
+        rect(kX + 0.002f, listY, kW - 0.004f, listH, 0x05060ACCu);
+        const int nb = int(g_box.opts.size());
+        const float mx = kX + 0.020f, mw = kW - 0.040f, mh = 0.128f + 0.036f * float(nb), my = listY + (listH - mh) * 0.5f;
+        vgrad(mx, my, mw, mh, 0x1C2130FAu, 0x12151DFAu, 0.012f);
+        outline(mx, my, mw, mh, 0xFFFFFF22u, 0.012f, 0.0011f);
+        hgrad(mx + 0.014f, my, mw - 0.028f, 0.0020f, kAccentA, kAccentB, 0.001f);
+        const float ix = mx + 0.016f, iw = mw - 0.032f;
+        text(g_box.kicker, ix, my + 0.016f, kSmall, kInfo, 0, kFontSemi);
+        clip(ix, my + 0.030f, iw, 0.030f);
+        text(g_box.title, ix, my + 0.031f, 0.0215f, kInk, 0, kFontSemi);
+        unclip();
+        if (!g_box.sub.empty()) text(g_box.sub, ix, my + 0.060f, kSmallText, kInk2);
+        if (const int st = textStyle(kSmallText, kInk3, VH_TEXT_SHRINK); st >= 0 && !g_box.text.empty())
+            styled(g_box.text.c_str(), ix, my + 0.082f, iw, 0.034f, st);
+        for (int i = 0; i < nb; i++) {
+            const float oy = my + 0.122f + float(i) * 0.036f, oh = 0.031f, ocy = oy + oh * 0.5f;
+            const bool on = i == g_box.sel;
+            if (on) hgrad(ix, oy, iw, oh, kAccentA, kAccentB, 0.008f);
+            else rect(ix, oy, iw, oh, 0xFFFFFF0Du, 0.008f);
+            text(g_box.opts[size_t(i)].first, ix + 0.012f, textTop(ocy, 0.0155f), 0.0155f, on ? 0xFFFFFFFFu : kInk, 0, kFontSemi);
+            if (!g_box.opts[size_t(i)].second.empty())
+                text(g_box.opts[size_t(i)].second, ix + iw - 0.012f, textTop(ocy, kSmallText), kSmallText, on ? 0xFFFFFFD0u : kInk3, 2);
         }
     }
     y += listH + kGap;
@@ -1209,19 +1572,26 @@ void draw() {
         const float ch = kCardH - (top - y);
         const catalog::Item* it = haveSelected && selected.kind == Row::Item ? catalog::find(selected.item) : nullptr;
         std::string help;
-        if (g_actionItem) help = "Unlock adds it to this character's wardrobe, then the game autosaves. Unlock and wear does "
-                                 "the same and keeps it on. It shows PENDING SAVE until a save is written.";
+        if (g_box.pick)
+            help = g_box.help;
+        else if (g_actionItem && g_actionBox == Box::Owned)
+            help = "Nothing is unlocked or paid: the previewed piece simply stays on instead of your old one.";
+        else if (g_actionItem && g_actionBox == Box::Look)
+            help = "Why it can't be unlocked: " + g_actionWhy + " Applying it keeps it on without unlocking it.";
+        else if (g_actionItem)
+            help = "Unlock adds it to this character's wardrobe, then the game autosaves. Unlock and wear does "
+                   "the same and keeps it on. It shows PENDING SAVE until a save is written.";
         else if (g_cardNoticeUntil > GetTickCount64()) help = g_cardNotice;  // the last warning, in full
         else if (sel < 0) help = "Left/Right or Tab switch tabs. Down goes back to the list.";
         else if (it) drawItemCard(*it, cx, top, cw, ch);
         else if (haveSelected) help = selected.help;
         if (!help.empty()) {
             const int st = textStyle(0.0150f, kInk2, VH_TEXT_SHRINK, kFontUi, 1.05f);
-            if (st >= 0) drawTextStyled(help.c_str(), cx + 0.012f, top + 0.010f, cw - 0.024f, ch - 0.018f, st);
+            if (st >= 0) styled(help.c_str(), cx + 0.012f, top + 0.010f, cw - 0.024f, ch - 0.018f, st);
         }
         // the selected item's panel, right of the menu (the same height)
         const catalog::Item* side = sel >= 0 && haveSelected && selected.kind == Row::Item ? catalog::find(selected.item) : nullptr;
-        if (side) drawSidePanel(*side, selected, kX + kW + kSideGap, kY, h);
+        if (side) drawSidePanel(*side, selected, lookCfg.menuRight ? kX - kSideGap - kSideW : kX + kW + kSideGap, kY, h);
     }
     y += kCardH + kGap;
 
@@ -1240,14 +1610,15 @@ void draw() {
         }
     }
     const bool onBody = preview::previewing() != 0;
-    if (g_actionItem) drawHints({{"UD", "Choose"}, {"OK", "Confirm"}, {"BACK", "Cancel"}}, y);
+    if (g_actionItem || g_box.pick) drawHints({{"UD", "Choose"}, {"OK", "Confirm"}, {"BACK", "Cancel"}}, y);
+    else if (preview::comparing()) drawHints({{"CMP", "Let go: back to the preview"}, {"BACK", "Restore outfit"}}, y);
     else if (listTab() && fitcam::usingCamera() && haveSelected && selected.colours > 1)
-        drawHints({{"OK", onBody ? "Options" : "Preview"}, {"LR", "Colour"}, {"TURN", "Turn"}, {"ZOOM", "Zoom"}, {"BACK", "Back"}}, y);
+        drawHints({{"OK", onBody ? "Options" : "Preview"}, {"LR", "Colour"}, {"CMP", "Compare"}, {"TURN", "Turn"}, {"ZOOM", "Zoom"}, {"BACK", "Back"}}, y);
     else if (listTab() && fitcam::usingCamera())
-        onBody ? drawHints({{"OK", "Unlock options"}, {"LR", "Turn"}, {"ZOOM", "Zoom"}, {"UD", "Item"}, {"BACK", "Back"}}, y)
+        onBody ? drawHints({{"OK", "Options"}, {"CMP", "Hold: compare"}, {"LR", "Turn"}, {"ZOOM", "Zoom"}, {"UD", "Item"}, {"BACK", "Back"}}, y)
                : drawHints({{"OK", "Preview"}, {"UD", "Item"}, {"LR", "Turn"}, {"ZOOM", "Zoom"}, {"BACK", "Back"}}, y);
     else if (listTab() && preview::active())
-        onBody ? drawHints({{"OK", "Unlock options"}, {"UD", "Next item"}, {"BACK", "Restore outfit"}}, y)
+        onBody ? drawHints({{"OK", "Options"}, {"CMP", "Hold: compare"}, {"UD", "Next item"}, {"BACK", "Restore outfit"}}, y)
                : drawHints({{"OK", "Preview"}, {"UD", "Next item"}, {"BACK", "Restore outfit"}}, y);
     else if (listTab() && haveSelected && selected.kind == Row::Item)
         selected.colours > 1
@@ -1292,6 +1663,7 @@ void takeCapturedKey(int vk) {
 void init(HMODULE module) {
     g_module = module;
     lists::load();
+    looks::load();
     loadState();
     g_catalogAt = GetTickCount();
     const Config& c = config::get();
@@ -1428,7 +1800,7 @@ void tick() {
             if (!g_open) return;
         }
         repeatHeldKey();
-        if (!g_typed.empty() && (g_actionItem || unlock::working())) g_typed.clear();  // no search while these are up
+        if (!g_typed.empty() && (g_actionItem || g_box.pick || unlock::working())) g_typed.clear();  // no search while these are up
         if (!g_typed.empty()) {
             for (const auto& text : g_typed) browse::type(text);
             g_typed.clear();
@@ -1441,6 +1813,9 @@ void tick() {
         const bool onIt = listTab() && g_sel[int(g_tab)] >= 0 && pageRow(g_sel[int(g_tab)]).item == previewed;
         if (!onIt) preview::restore("moved off the item");
     }
+    // hold to compare: X (pad) or Delete (keyboard; Home when Delete is the menu key) shows the player's own outfit while
+    // held, then the preview again. Not Insert: that is ViceHook's reload key.
+    preview::compare(!g_actionItem && !g_box.pick && listTab() && (g_padX || (GetAsyncKeyState(compareKey()) & 0x8000)));
     // the fitting-room view: on with a preview, kept while browsing on to the next item, off on another tab or when the
     // game gets busy
     {
@@ -1464,10 +1839,11 @@ void tick() {
         static int seenSeq = 0;
         int seq = 0;
         bool warn = false;
-        const std::string& msg = preview::message(&seq, &warn);
+        const char* title = "Preview";
+        const std::string& msg = preview::message(&seq, &warn, &title);
         if (seq != seenSeq) {
             seenSeq = seq;
-            if (!msg.empty()) flash("Preview", msg, warn);
+            if (!msg.empty()) flash(title, msg, warn);
         }
     }
     // the wardrobe: once after opening (if needed), then only when it may have changed (the lead switched, or an event)

@@ -258,7 +258,7 @@ bool copyTree(const std::wstring& from, const std::wstring& to, int& files) {
 
 std::wstring g_backup;  // this session's backup folder, "" until made
 
-bool backupSaves(std::string& why) {
+bool makeBackup(std::string& why) {
     if (!g_backup.empty()) return true;
     const auto trees = saveTrees();
     if (trees.empty()) {
@@ -300,7 +300,7 @@ bool backupSaves(std::string& why) {
         return false;
     }
     g_backup = dest;
-    log::important("Unlock: saves backed up before the first unlock: %d files to %s", files, narrow(dest).c_str());
+    log::important("Unlock: saves backed up before the first change this session: %d files to %s", files, narrow(dest).c_str());
     return true;
 }
 
@@ -422,7 +422,7 @@ void doUnlock(uint32_t item, bool wear) {
 
     g_step = "backing up your saves";
     std::string why;
-    if (!backupSaves(why)) { say("Unlock cancelled", format("%s. Nothing was changed.", why.c_str()), toast::Kind::Warn); return; }
+    if (!makeBackup(why)) { say("Unlock cancelled", format("%s. Nothing was changed.", why.c_str()), toast::Kind::Warn); return; }
 
     const std::vector<uint32_t> likes = likesFor(*it);
     if (likes.empty()) { cant(item, noLikeReason(*it)); return; }
@@ -670,6 +670,7 @@ std::string readiness() {
     if (config::get().legitUnlock) return "Ready (Legit Unlock: each unlock pays the store price from your cash)";
     return "Ready";
 }
+bool backupSaves(std::string& why) { return makeBackup(why); }
 std::string backupText() {
     return g_backup.empty() ? std::string("made before the first unlock of this session") : narrow(g_backup);
 }

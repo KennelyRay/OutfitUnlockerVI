@@ -1,4 +1,4 @@
-# Installing VertixWardrobe 0.13.1
+# Installing VertixWardrobe 0.15.0
 
 You need:
 

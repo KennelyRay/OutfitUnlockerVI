@@ -114,7 +114,7 @@ float draw(Btn b, float x, float cy, float h, float opacity) {
     const float w = width(b, h);
     if (w <= 0.f) return 0.f;
     const Place& p = g_place[int(b)];
-    drawImagePart(g_texture, p.x, p.y, p.w, p.h, x, cy - h * 0.5f, w, h, opacity);
+    style::imagePart(g_texture, p.x, p.y, p.w, p.h, x, cy - h * 0.5f, w, h, opacity);  // through the menu's view
     return w;
 }
 

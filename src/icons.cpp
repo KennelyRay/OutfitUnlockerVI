@@ -6,6 +6,7 @@
 #include "log.h"
 #include "main.h"
 #include "paths.h"
+#include "style.h"
 
 namespace wu::icons {
 namespace {
@@ -57,7 +58,7 @@ bool ready(const std::string& name) { return get(name).id >= 0; }
 bool draw(const std::string& name, float x, float y, float w, float h, float opacity) {
     const Pic& p = get(name);
     if (p.id < 0) return false;
-    drawImage(p.id, x, y, w, h, opacity);
+    style::image(p.id, x, y, w, h, opacity);  // through the menu's view when it is set
     return true;
 }
 

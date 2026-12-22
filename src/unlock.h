@@ -37,6 +37,9 @@ std::string statusLine();         // for the help box ("" for none)
 const std::string& message(int* seq, bool* warn);
 // For the Status tab.
 std::string readiness();          // "Ready" or why not
+// The session's save backup, made now if it isn't yet (Wear and Set, before a save can keep their look). FALSE and
+// WHY when it couldn't be made. Script thread.
+bool backupSaves(std::string& why);
 std::string backupText();         // where the backup is, or that it is made before the first unlock
 int unlockedThisSession();
 int pendingSaves();      // unlocked this session, not in a save yet (SaveNeeded ones included)

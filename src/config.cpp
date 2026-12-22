@@ -83,6 +83,18 @@ bool readBool(const wchar_t* section, const wchar_t* key, bool def) {
 
 float clampScale(float s) { return s < 0.6f ? 0.6f : s > 1.6f ? 1.6f : s; }
 
+// [menu] KEY in percent, LO to HI in steps of 10
+int readPercent(const wchar_t* key, int lo, int hi, int def) {
+    const std::string t = trim(readString(L"menu", key, std::to_wstring(def).c_str()));
+    const long v = std::strtol(t.c_str(), nullptr, 10);
+    if (v < lo || v > hi) {
+        log::important("Config: [menu] %s=%s is outside %d to %d; using %d", narrow(key).c_str(), t.c_str(), lo, hi, def);
+        return def;
+    }
+    return int((v + 5) / 10 * 10);
+}
+int clampPercent(int v, int lo, int hi) { v = (v + 5) / 10 * 10; return v < lo ? lo : v > hi ? hi : v; }
+
 // [notify] KEY in milliseconds, 500 to 30000
 unsigned readMs(const wchar_t* key, unsigned def) {
     const std::string t = trim(readString(L"notify", key, std::to_wstring(def).c_str()));
@@ -189,12 +201,20 @@ void load() {
     c.picturesDownload = readBool(L"pictures", L"download", true);
     c.groupColours = readBool(L"browse", L"group_colours", true);
     c.autoTurn = readBool(L"preview", L"auto_turn", false);
+    c.menuSize = readPercent(L"size", 80, 120, 100);
+    c.menuOpacity = readPercent(L"opacity", 40, 100, 100);
+    {
+        const std::string side = lower(trim(readString(L"menu", L"side", L"left")));
+        c.menuRight = side == "right";
+        if (side != "left" && side != "right") log::important("Config: [menu] side=%s not understood (left, right); using left", side.c_str());
+    }
     g_cfg = c;
     log::line("Config: menu key=%s, pad combo=%s, legit_unlock=%d, camera=%d, probe=%d, dump_catalog=%d", c.menuKeyName.c_str(),
               c.padComboName.c_str(), c.legitUnlock, c.fittingCamera, c.probeOnStart, c.dumpCatalog);
     log::line("Config: notifications %s, scale %.2f, %u ms (failures %u ms), %s", c.notify ? "on" : "off", c.notifyScale,
               c.notifyMs, c.notifyErrorMs, notifyPosName(c.notifyPos));
     log::line("Config: colours grouped: %s; fitting-room auto-turn: %s", c.groupColours ? "yes" : "no", c.autoTurn ? "on" : "off");
+    log::line("Config: menu size %d%%, on the %s, background %d%%", c.menuSize, c.menuRight ? "right" : "left", c.menuOpacity);
     log::line("Config: item pictures: %s", c.picturesDownload ? "downloaded from gtafits.com when first shown, then kept"
                                                                : "download off: only pictures already saved are shown");
 }
@@ -276,6 +296,27 @@ bool setGroupColours(bool on) {
     g_cfg.groupColours = on;
     const BOOL ok = WritePrivateProfileStringW(L"browse", L"group_colours", on ? L"1" : L"0", iniPath().c_str());
     log::line("Settings: group colours %s%s", on ? "ON" : "OFF", ok ? "" : " (could not write the ini: kept for this session only)");
+    return ok != FALSE;
+}
+
+bool setMenuSize(int percent) {
+    g_cfg.menuSize = clampPercent(percent, 80, 120);
+    const BOOL ok = WritePrivateProfileStringW(L"menu", L"size", std::to_wstring(g_cfg.menuSize).c_str(), iniPath().c_str());
+    log::line("Settings: menu size %d%%%s", g_cfg.menuSize, ok ? "" : " (could not write the ini: kept for this session only)");
+    return ok != FALSE;
+}
+
+bool setMenuRight(bool right) {
+    g_cfg.menuRight = right;
+    const BOOL ok = WritePrivateProfileStringW(L"menu", L"side", right ? L"right" : L"left", iniPath().c_str());
+    log::line("Settings: menu on the %s%s", right ? "right" : "left", ok ? "" : " (could not write the ini: kept for this session only)");
+    return ok != FALSE;
+}
+
+bool setMenuOpacity(int percent) {
+    g_cfg.menuOpacity = clampPercent(percent, 40, 100);
+    const BOOL ok = WritePrivateProfileStringW(L"menu", L"opacity", std::to_wstring(g_cfg.menuOpacity).c_str(), iniPath().c_str());
+    log::line("Settings: menu background %d%%%s", g_cfg.menuOpacity, ok ? "" : " (could not write the ini: kept for this session only)");
     return ok != FALSE;
 }
 

@@ -36,7 +36,7 @@ struct Snapshot {
     std::vector<Piece> pieces;
 };
 
-enum class Op { None, Preview, Restore };
+enum class Op { None, Preview, Restore, Peek, Unpeek, Look };
 
 HMODULE g_module = nullptr;
 Snapshot g_snap;
@@ -48,6 +48,14 @@ uint32_t g_opItem = 0;
 std::string g_opWhy;
 bool g_working = false;
 bool g_lastRestoreOk = true;  // the last restore put the look back exactly
+// Hold to compare: the player's own look is on for now, the snapshot is kept, and the previewed item goes back on at
+// the end. G_ITEM stays the previewed item meanwhile.
+bool g_peeking = false;
+// a saved look to put on (Op::Look)
+std::vector<WornPiece> g_lookPieces;
+int g_lookLead = 0;
+std::string g_lookName;
+const char* g_msgTitle = "Preview";
 std::string g_message;
 bool g_messageWarn = false;
 int g_messageSeq = 0;
@@ -77,6 +85,7 @@ std::string itemName(uint32_t item) {
 }
 
 void say(std::string msg, bool warn) {
+    g_msgTitle = "Preview";
     g_message = std::move(msg);
     g_messageWarn = warn;
     g_messageSeq++;
@@ -209,10 +218,32 @@ bool restoreLook(Ped me, std::string& how) {
 }
 
 void finishRestore() {
+    g_peeking = false;
     if (g_snap.outfit) outfitRelease(g_snap.outfit);
     g_snap = Snapshot();
     g_item = g_target = 0;
     deleteMarker();
+}
+
+// ITEM on ME with the first of KEYS that works, then the rest of its slot taken off (a try-on replaces). The key
+// that worked is kept for the item.
+bool putOn(Ped me, int lead, uint32_t item, const std::vector<std::pair<Key, std::string>>& keys, std::string& used) {
+    bool on = false;
+    for (const auto& k : keys) {
+        perf::Timer t("preview: pedWornEquip");
+        if (pedWornEquip(me, k.first.data())) { on = true; used = k.second; g_keys[lead][item] = k.first; break; }
+        log::line("Preview: %08X did not go on with %s (%s)", item, k.second.c_str(), keyHex(k.first).c_str());
+    }
+    if (!on) return false;
+    const auto worn = wornPieces(me);
+    uint32_t slot = 0;
+    for (const auto& p : worn) if (p.item == item) slot = p.category;
+    int replaced = 0;
+    for (const auto& p : worn)
+        if (slot && p.category == slot && p.item != item && pedWornRemove(me, p.item)) replaced++;
+    log::line("Preview: %s on %s with %s; %d other piece%s in its slot %08X taken off", itemName(item).c_str(), leadText(lead),
+              used.c_str(), replaced, replaced == 1 ? "" : "s", slot);
+    return true;
 }
 
 void doRestore(const std::string& why) {
@@ -283,6 +314,7 @@ void doPreview(uint32_t item) {
         writeMarker();
         log::line("Preview: saved %s's outfit: %zu pieces (outfit id %u)", leadText(lead), g_snap.pieces.size(), g_snap.outfit);
     } else if (g_item) {
+        g_peeking = false;  // comparing: the own look is on already; it is checked again here all the same
         std::string how;
         if (!restoreLook(me, how)) {
             say("Can't switch the preview: your outfit didn't come back exactly (" + how + ").", true);
@@ -304,29 +336,97 @@ void doPreview(uint32_t item) {
         doRestore("no key");
         return;
     }
-    bool on = false;
     std::string used;
-    for (const auto& k : keys) {
-        perf::Timer t("preview: pedWornEquip");
-        if (pedWornEquip(me, k.first.data())) { on = true; used = k.second; g_keys[lead][item] = k.first; break; }
-        log::line("Preview: %08X did not go on with %s (%s)", item, k.second.c_str(), keyHex(k.first).c_str());
-    }
-    if (!on) {
+    if (!putOn(me, lead, item, keys, used)) {
         say(format("Can't preview %s: the game didn't put it on (tried %zu key%s; the key for an item not seen worn is a "
                    "guess, see the log).", itemName(item).c_str(), keys.size(), keys.size() == 1 ? "" : "s"), true);
         doRestore("equip failed");
         return;
     }
-    // A try-on replaces: take off what else is worn in the piece's slot.
-    const auto worn = wornPieces(me);
-    uint32_t slot = 0;
-    for (const auto& p : worn) if (p.item == item) slot = p.category;
-    int replaced = 0;
-    for (const auto& p : worn)
-        if (slot && p.category == slot && p.item != item && pedWornRemove(me, p.item)) replaced++;
     g_item = item;
-    log::line("Preview: %s on %s with %s; %d other piece%s in its slot %08X taken off", itemName(item).c_str(), leadText(lead),
-              used.c_str(), replaced, replaced == 1 ? "" : "s", slot);
+}
+
+// A saved look on the player: what the lead may wear of it (see preview.h), the rest of the body as it was.
+void doLook() {
+    const std::string name = g_lookName;
+    auto tell = [](std::string msg, bool warn) { say(std::move(msg), warn); g_msgTitle = "Looks"; };
+    const auto& s = game::sample(true);
+    if (const std::string busy = game::busyReason(s); !busy.empty()) { tell("Can't put " + name + " on now: " + busy, true); return; }
+    const int lead = leadOf(s);
+    if (lead != g_lookLead) { tell(format("%s is %s's look: play as %s to wear it.", name.c_str(), leadText(g_lookLead), leadText(g_lookLead)), true); return; }
+    if (g_snap.have) { tell("Put your outfit back first (Esc/B ends the preview).", true); return; }
+    const catalog::Fit fit = catalog::Fit(lead);
+    if (!catalog::ownershipRead(fit)) { tell("The wardrobe hasn't been read yet: wait a moment with the menu open, then try again.", true); return; }
+    const auto& cats = catalog::categories();
+    std::vector<WornPiece> use;
+    std::vector<std::string> left;   // not owned
+    std::vector<std::string> noKey;  // owned, but saved without a key to put it on with
+    std::unordered_set<uint32_t> keepSlots;  // slots of the pieces left out: what is worn there stays
+    for (const auto& p : g_lookPieces) {
+        bool ok = catalog::owned(fit, p.item);
+        if (!ok) {
+            if (const catalog::Item* it = catalog::find(p.item))
+                ok = it->wearOnly || (it->category < cats.size() && cats[it->category].group == 1);
+            else if (const catalog::Facts f = catalog::facts(p.item); f.gameListsRead && !f.inItemTable)
+                ok = true;  // not clothing to the game (a body part): it comes with the character
+        }
+        if (ok && p.hasKey) use.push_back(p);
+        else {
+            (ok ? noKey : left).push_back(itemName(p.item));
+            keepSlots.insert(p.category);
+        }
+    }
+    const Ped me = PLAYER::PLAYER_PED_ID();
+    std::unordered_set<uint32_t> want;
+    for (const auto& p : use) want.insert(p.item);
+    int removed = 0, put = 0, failed = 0;
+    for (const auto& p : wornPieces(me))
+        if (!want.count(p.item) && !keepSlots.count(p.category) && pedWornRemove(me, p.item)) removed++;
+    const auto have = itemSet(wornPieces(me));
+    for (const auto& p : use) {
+        if (have.count(p.item)) continue;
+        perf::Timer t("looks: pedWornEquip");
+        if (pedWornEquip(me, p.key.data())) put++;
+        else { failed++; log::line("Looks: %08X %s didn't go on", p.item, itemName(p.item).c_str()); }
+    }
+    std::string msg = format("%s is on: %d piece%s put on, %d taken off.", name.c_str(), put, put == 1 ? "" : "s", removed);
+    if (failed) msg += format(" %d didn't go on (see the log).", failed);
+    if (!left.empty()) {
+        std::string names;
+        for (size_t i = 0; i < left.size() && i < 3; i++) names += (i ? ", " : "") + left[i];
+        if (left.size() > 3) names += format(" and %zu more", left.size() - 3);
+        msg += format(" Left out, not owned: %s.", names.c_str());
+        for (const auto& n : left) log::line("Looks: %s left out of %s: %s doesn't own it", n.c_str(), name.c_str(), leadText(lead));
+    }
+    if (!noKey.empty()) {
+        msg += format(" %zu left out: saved without a key to put on with (see the log).", noKey.size());
+        for (const auto& n : noKey) log::line("Looks: %s left out of %s: the look has no worn key for it", n.c_str(), name.c_str());
+    }
+    tell(msg, failed || !left.empty() || !noKey.empty());
+}
+
+// Hold to compare: the player's own look on (the snapshot is kept), then the previewed item back on.
+void doPeek() {
+    if (g_peeking || !g_snap.have || !g_item || itemSet(g_snap.pieces).count(g_item)) return;
+    if (leadOf(game::sample(true)) != g_snap.lead) return;
+    std::string how;
+    const bool ok = restoreLook(PLAYER::PLAYER_PED_ID(), how);
+    g_peeking = true;
+    log::line("Preview: comparing: %s's own outfit on for now (%s)%s", leadText(g_snap.lead), how.c_str(),
+              ok ? "" : ": not exactly; it is checked again when the preview ends");
+}
+void doUnpeek() {
+    if (!g_peeking) return;
+    g_peeking = false;
+    if (!g_snap.have || !g_item) return;
+    const int lead = g_snap.lead;
+    if (leadOf(game::sample(true)) != lead) return;
+    const auto keys = keysFor(lead, g_item);
+    std::string used;
+    if (keys.empty() || !putOn(PLAYER::PLAYER_PED_ID(), lead, g_item, keys, used)) {
+        say(format("%s didn't go back on after comparing: your own outfit is put back.", itemName(g_item).c_str()), true);
+        doRestore("compare: the item didn't go back on");
+    }
 }
 
 void fiberMain() {
@@ -339,6 +439,9 @@ void fiberMain() {
             g_working = true;
             g_curOp = op;
             if (op == Op::Preview) doPreview(item);
+            else if (op == Op::Peek) doPeek();
+            else if (op == Op::Unpeek) doUnpeek();
+            else if (op == Op::Look) doLook();
             else doRestore(why);
             g_working = false;
             g_curOp = Op::None;
@@ -441,7 +544,46 @@ bool active() { return g_snap.have || g_working || g_op != Op::None; }
 bool working() { return g_working || g_op != Op::None; }
 uint32_t target() { return g_target; }
 
+std::vector<WornPiece> wornNow() {
+    std::vector<WornPiece> out;
+    for (const auto& p : wornPieces(PLAYER::PLAYER_PED_ID())) {
+        WornPiece w;
+        w.item = p.item;
+        w.category = p.category;
+        w.hasKey = p.hasKey;
+        w.key = p.key;
+        out.push_back(w);
+    }
+    return out;
+}
+
+std::string wearLook(int lead, const std::vector<WornPiece>& pieces, const std::string& name) {
+    if (active()) return "Put your outfit back first (Esc/B ends the preview).";
+    if (pieces.empty()) return name + " has no pieces.";
+    g_lookPieces = pieces;
+    g_lookLead = lead;
+    g_lookName = name;
+    g_op = Op::Look;
+    return {};
+}
+
+void compare(bool hold) {
+    if (g_op != Op::None || g_working || !g_snap.have || !g_item) return;
+    if (hold && !g_peeking) {
+        // nothing to compare when the item was worn already, or while the other lead is played
+        for (const auto& p : g_snap.pieces) if (p.item == g_item) return;
+        if (leadOf(game::sample()) != g_snap.lead) return;
+        g_op = Op::Peek;
+    }
+    else if (!hold && g_peeking) g_op = Op::Unpeek;
+}
+bool comparing() { return g_peeking || g_curOp == Op::Peek || g_op == Op::Peek; }
+
 std::string statusLine() {
+    if (g_peeking || g_curOp == Op::Peek || g_op == Op::Peek)
+        return format("Comparing: your own outfit. Let go to put %s back on.", itemName(g_item).c_str());
+    if (g_curOp == Op::Unpeek || g_op == Op::Unpeek) return format("Putting %s back on...", itemName(g_item).c_str());
+    if (g_curOp == Op::Look || g_op == Op::Look) return "Putting " + g_lookName + " on...";
     if (g_op == Op::Restore || (g_working && g_curOp == Op::Restore)) return "Putting your outfit back...";
     if (g_op == Op::Preview || (g_working && g_curOp == Op::Preview))
         return format("Loading the preview of %s...", itemName(g_op == Op::Preview ? g_opItem : g_target).c_str());
@@ -451,18 +593,19 @@ std::string statusLine() {
     return {};
 }
 
-const std::string& message(int* seq, bool* warn) {
+const std::string& message(int* seq, bool* warn, const char** title) {
+    if (title) *title = g_msgTitle;
     if (seq) *seq = g_messageSeq;
     if (warn) *warn = g_messageWarn;
     return g_message;
 }
 
 
-uint32_t previewing() { return (!g_working && g_op == Op::None && g_snap.have) ? g_item : 0; }
+uint32_t previewing() { return (!g_working && g_op == Op::None && g_snap.have && !g_peeking) ? g_item : 0; }
 bool lastRestoreOk() { return g_lastRestoreOk; }
 
 bool commit(uint32_t item, const char* why) {
-    if (g_working || g_op != Op::None || !g_snap.have || g_item != item) return false;
+    if (g_working || g_op != Op::None || !g_snap.have || g_item != item || g_peeking) return false;
     log::line("Preview: %s stays on (%s); the saved look is let go", itemName(item).c_str(), why);
     if (g_snap.outfit) outfitRelease(g_snap.outfit);
     g_snap = Snapshot();
