@@ -1,0 +1,121 @@
+# Generates src/data/shop_data.inc from LeonidaPedia's "Shops, prices and shop catalogs" download
+# (https://leonidapedia.wiki/downloads/game-data). Its README says it was decoded from the game's own files, build
+# 1.0.2.1 (Xbox), story000.rpf: catalog_sp, the price table and the shop menus.
+#
+# Licence: LeonidaPedia states none for these files (checked 2026-12-22: the downloads pages and the zip's README.txt).
+# The player chose to use it anyway, for this personal mod that is not distributed. Don't publish the .inc or a build
+# that contains it without asking LeonidaPedia first.
+#
+# Kept per item: the cash buy price, and for each shop menu set that sells it (the home wardrobe menus left out): the
+# shop's title, the item's menu path in that shop, and how many of the set's shop instances list it. LeonidaPedia's
+# README says which physical store each instance is was not resolved, and this script doesn't guess it either.
+param([string]$Zip = '')
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$url = 'https://leonidapedia.wiki/media/downloads/data/shops-b8ec78b6ce.zip'
+$work = Join-Path ([IO.Path]::GetTempPath()) ("lp-shops-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Force $work | Out-Null
+try {
+    if (-not $Zip) {
+        $Zip = Join-Path $work 'shops.zip'
+        Invoke-WebRequest -UseBasicParsing -OutFile $Zip $url
+    }
+    $sha = (Get-FileHash $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $dir = Join-Path $work 'x'
+    Expand-Archive -Path $Zip -DestinationPath $dir -Force
+    $readme = [IO.File]::ReadAllText((Join-Path $dir 'README.txt'))
+    if ($readme -notmatch 'build 1\.0\.2\.1') { throw 'The README no longer says build 1.0.2.1: check the data matches the game first' }
+
+    # our universe: Kerosene's item keys
+    $metaText = [IO.File]::ReadAllText((Join-Path $root 'src\data\catalog_meta.inc'))
+    $meta = @{}
+    foreach ($m in [regex]::Matches($metaText, '\{0x([0-9A-F]{8})u,')) { $meta[[Convert]::ToUInt32($m.Groups[1].Value, 16)] = $true }
+    if ($meta.Count -lt 1000) { throw "catalog_meta.inc has only $($meta.Count) items" }
+
+    $hex = '^(0x[0-9A-Fa-f]+)$'
+    $named = { param($s) $s -and ($s -notmatch $hex) -and ($s -notmatch '^prop_') }
+    $text = [Collections.Generic.List[string]]::new()
+    $textIdx = @{}
+    $str = { param($s) if (-not $textIdx.ContainsKey($s)) { $textIdx[$s] = $text.Count; $text.Add($s) }; $textIdx[$s] }
+
+    # item key -> list of places {shop, path, lists, of}
+    $places = @{}
+    $sets = 0
+    foreach ($line in [IO.File]::ReadLines((Join-Path $dir 'shops.jsonl'))) {
+        if (-not $line.Trim()) { continue }
+        $r = $line | ConvertFrom-Json
+        if ($r.title -eq 'Wardrobe') { continue }  # the home wardrobe, not a shop
+        $sets++
+        $shop = if (& $named $r.title) { $r.title } else { 'Unnamed shop' }
+        $count = @{}
+        $of = 0
+        foreach ($inst in $r.shop_instances) {
+            $ids = @(@($inst.items_a) + @($inst.items_b) | Where-Object { $_ } | ForEach-Object { $_.item } | Sort-Object -Unique)
+            if ($ids.Count -eq 0) { continue }
+            $of++
+            foreach ($i in $ids) { $count[$i] = 1 + [int]$count[$i] }
+        }
+        $pathOf = @{}
+        foreach ($node in $r.menu_tree) {
+            $p = (@($node.path | Select-Object -Skip 1 | Where-Object { & $named $_ }) -join ' > ')
+            foreach ($i in @($node.items)) {
+                if (-not ($i -is [string]) -or $i -notmatch '^0x[0-9A-Fa-f]{1,8}$') { continue }
+                if (-not $pathOf.ContainsKey($i)) { $pathOf[$i] = [Collections.Generic.List[string]]::new() }
+                if ($p -and -not $pathOf[$i].Contains($p)) { $pathOf[$i].Add($p) }
+            }
+        }
+        foreach ($i in $pathOf.Keys) {
+            $key = [Convert]::ToUInt32($i.Substring(2), 16)
+            if (-not $meta.ContainsKey($key)) { continue }
+            $path = ($pathOf[$i] | Select-Object -First 2) -join ' / '
+            if (-not $places.ContainsKey($key)) { $places[$key] = [Collections.Generic.List[object]]::new() }
+            $places[$key].Add([pscustomobject]@{ Shop = (& $str $shop); Path = (& $str $path); Lists = [int]$count[$i]; Of = $of })
+        }
+    }
+    if ($sets -lt 10) { throw "Only $sets shop menu sets: unexpected layout" }
+
+    # cash buy prices
+    $price = @{}
+    foreach ($line in [IO.File]::ReadLines((Join-Path $dir 'shop_items.jsonl'))) {
+        $m = [regex]::Match($line, '^\{"item": "0x([0-9A-Fa-f]{8})"')
+        if (-not $m.Success) { continue }
+        $key = [Convert]::ToUInt32($m.Groups[1].Value, 16)
+        if (-not $meta.ContainsKey($key)) { continue }
+        $p = [regex]::Match($line, '"buy_price_cash": (\d+)')
+        if ($p.Success) { $price[$key] = [uint32]$p.Groups[1].Value }
+    }
+
+    $keys = @(@($places.Keys) + @($price.Keys) | Sort-Object -Unique)
+    $sb = [Text.StringBuilder]::new()
+    [void]$sb.AppendLine('// GENERATED by tools/gen-shop-data.ps1. Do not edit.')
+    [void]$sb.AppendLine("// From LeonidaPedia's shops download ($url), SHA-256")
+    [void]$sb.AppendLine("// $sha. Decoded from the game's files, build 1.0.2.1. No licence stated: personal use only, don't distribute.")
+    [void]$sb.AppendLine("// $($keys.Count) items ($($price.Count) priced, $($places.Count) in a shop menu), $sets shop menu sets.")
+    [void]$sb.AppendLine('static const char* const kShopText[] = {')
+    foreach ($s in $text) { [void]$sb.AppendLine("    `"$($s -replace '\\','\\' -replace '"','\"')`",") }
+    [void]$sb.AppendLine('};')
+    [void]$sb.AppendLine('// {shop title, menu path (kShopText), instances of the set that list the item, instances that list anything}')
+    [void]$sb.AppendLine('static const ShopPlaceRow kShopPlaces[] = {')
+    $rows = [Collections.Generic.List[string]]::new()
+    $first = 0
+    foreach ($k in $keys) {
+        $n = 0
+        if ($places.ContainsKey($k)) {
+            foreach ($pl in $places[$k]) { [void]$sb.AppendLine("    {$($pl.Shop), $($pl.Path), $($pl.Lists), $($pl.Of)},"); $n++ }
+        }
+        $pr = if ($price.ContainsKey($k)) { $price[$k] } else { 0 }
+        $rows.Add(("    {{0x{0:X8}u, {1}u, {2}, {3}}}," -f $k, $pr, $first, $n))
+        $first += $n
+    }
+    if ($first -eq 0) { [void]$sb.AppendLine('    {0, 0, 0, 0},') }
+    [void]$sb.AppendLine('};')
+    [void]$sb.AppendLine('// {item, cash buy price (0: none), first place, places} sorted by item')
+    [void]$sb.AppendLine('static const ShopItemRow kShopItems[] = {')
+    foreach ($r in $rows) { [void]$sb.AppendLine($r) }
+    [void]$sb.AppendLine('};')
+    $out = Join-Path $root 'src\data\shop_data.inc'
+    [IO.File]::WriteAllText($out, $sb.ToString())
+    Write-Host "Wrote $out ($($keys.Count) items, $($price.Count) priced, $($places.Count) in a shop menu, $sets sets, $($text.Count) strings)"
+} finally {
+    Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+}

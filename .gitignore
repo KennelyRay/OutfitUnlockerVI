@@ -1,0 +1,12 @@
+# Build output: made by build.ps1. Releases are attached to GitHub releases, not committed.
+build/
+dist/
+
+# Local only
+snapshots/
+Images/
+*.log
+
+# Personal test notes, and a picture drawn from the game's own files (not to be shared)
+docs/TEST-CHECKLIST.md
+docs/pad-icons-map.png
